@@ -20,7 +20,7 @@ void main() {
   late MockHttpClient mockHttpClient;
 
   setUpAll(() {
-    dotenv.testLoad(fileInput: 'API_BASE_URL=https://example.com\nKEYCLOAK_URL=https://auth.example.com');
+    dotenv.loadFromString(envString: 'API_BASE_URL=https://example.com\nKEYCLOAK_URL=https://auth.example.com');
     registerFallbackValue(FakeTokenRequest());
     registerFallbackValue(FakeAuthorizationTokenRequest());
     registerFallbackValue(Uri.parse('https://example.com'));
