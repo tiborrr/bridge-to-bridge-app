@@ -17,14 +17,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: apk, os: ubuntu-latest, args: "apk --debug" }
+          - { target: apk, os: ubuntu-latest, args: "apk --debug --android-skip-build-dependency-validation" }
+          - { target: apk-main, os: ubuntu-latest, ref: main, args: "apk --debug --android-skip-build-dependency-validation" }
           - { target: ios, os: macos-latest, args: "ios --debug --no-codesign" }
           - { target: macos, os: macos-latest, args: "macos --debug" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.target == 'apk'
+          ref: ${{ matrix.ref || '' }}
+      - if: startsWith(matrix.target, 'apk')
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
