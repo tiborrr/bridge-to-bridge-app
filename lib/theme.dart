@@ -35,7 +35,7 @@ class AppTheme {
         onError: onError,
       ),
       scaffoldBackgroundColor: background,
-      textTheme: GoogleFonts.interTextTheme().copyWith(
+      textTheme: _interTextTheme().copyWith(
         displayLarge: GoogleFonts.inter(
           fontSize: 48,
           fontWeight: FontWeight.w700,
@@ -98,6 +98,30 @@ class AppTheme {
           borderRadius: BorderRadius.circular(8), // 0.5rem = 8px
         ),
       ),
+    );
+  }
+
+  // google_fonts 9 builds interTextTheme() on package:material_ui's TextTheme,
+  // which this app's package:flutter/material.dart ThemeData does not accept.
+  // Apply Inter to Flutter's own default TextTheme the same way.
+  static TextTheme _interTextTheme() {
+    final base = ThemeData.light().textTheme;
+    return TextTheme(
+      displayLarge: GoogleFonts.inter(textStyle: base.displayLarge),
+      displayMedium: GoogleFonts.inter(textStyle: base.displayMedium),
+      displaySmall: GoogleFonts.inter(textStyle: base.displaySmall),
+      headlineLarge: GoogleFonts.inter(textStyle: base.headlineLarge),
+      headlineMedium: GoogleFonts.inter(textStyle: base.headlineMedium),
+      headlineSmall: GoogleFonts.inter(textStyle: base.headlineSmall),
+      titleLarge: GoogleFonts.inter(textStyle: base.titleLarge),
+      titleMedium: GoogleFonts.inter(textStyle: base.titleMedium),
+      titleSmall: GoogleFonts.inter(textStyle: base.titleSmall),
+      bodyLarge: GoogleFonts.inter(textStyle: base.bodyLarge),
+      bodyMedium: GoogleFonts.inter(textStyle: base.bodyMedium),
+      bodySmall: GoogleFonts.inter(textStyle: base.bodySmall),
+      labelLarge: GoogleFonts.inter(textStyle: base.labelLarge),
+      labelMedium: GoogleFonts.inter(textStyle: base.labelMedium),
+      labelSmall: GoogleFonts.inter(textStyle: base.labelSmall),
     );
   }
 }
