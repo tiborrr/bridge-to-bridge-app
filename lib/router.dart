@@ -29,7 +29,15 @@ final GoRouter appRouter = GoRouter(
         state,
         Scaffold(
           appBar: AppBar(title: const Text('Page Not Found')),
-          body: Center(child: SelectableText(state.error?.toString() ?? 'page not found')),
+          body: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                SelectableText(state.error?.toString() ?? 'page not found'),
+                TextButton(onPressed: () => context.go('/'), child: const Text('Home')),
+              ],
+            ),
+          ),
         ),
       ),
   routes: <RouteBase>[
