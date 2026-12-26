@@ -18,31 +18,67 @@ class GeofenceCalculator {
   static const double earthRadiusMeters = 6371000;
 
   /// Detects if the [path] crosses the [boundary] line segment.
-  /// Validates [expectedBearing] and ensures the crossing angle is within [maxAngleDeviationDegrees] of the expected crossing direction.
+  /// Validates [expectedBearing] and ensures the crossing angle is within [maxAngleDeviationDegrees].
   static bool hasValidCrossing({
     required LineSegment boundary,
     required LineSegment path,
     required double expectedBearing,
     double maxAngleDeviationDegrees = 90.0,
   }) {
-    // 1. Check if the segments intersect
+    return crossingFraction(
+          boundary: boundary,
+          path: path,
+          expectedBearing: expectedBearing,
+          maxAngleDeviationDegrees: maxAngleDeviationDegrees,
+        ) !=
+        null;
+  }
+
+  /// Returns the normalized interpolation fraction `u` in `[0.0, 1.0]` along [path] where
+  /// it validly crosses [boundary] in [expectedBearing], or `null` if no valid crossing occurred.
+  ///
+  /// Enables sub-second timestamp interpolation:
+  /// `crossingTime = prevTime + (currTime - prevTime) * u`.
+  static double? crossingFraction({
+    required LineSegment boundary,
+    required LineSegment path,
+    required double expectedBearing,
+    double maxAngleDeviationDegrees = 90.0,
+  }) {
     if (!_doSegmentsIntersect(boundary, path)) {
-      return false;
+      return null;
     }
 
-    // 2. Check if the movement direction matches the expected race direction
     final actualBearing = _calculateBearing(path.start, path.end);
-    
     double diff = (actualBearing - expectedBearing).abs();
     if (diff > 180) {
       diff = 360 - diff;
     }
-
     if (diff > maxAngleDeviationDegrees) {
-      return false; // Crossed in the wrong direction (e.g. going upstream instead of downstream)
+      return null;
     }
 
-    return true;
+    // Solve path(u) = p2 + u * r2 intersects boundary(t) = p1 + t * r1
+    // in local tangent-scaled coordinates.
+    final p1x = boundary.start.longitude;
+    final p1y = boundary.start.latitude;
+    final r1x = boundary.end.longitude - p1x;
+    final r1y = boundary.end.latitude - p1y;
+
+    final p2x = path.start.longitude;
+    final p2y = path.start.latitude;
+    final r2x = path.end.longitude - p2x;
+    final r2y = path.end.latitude - p2y;
+
+    final denom = r2x * r1y - r2y * r1x;
+    if (denom.abs() < 1e-12) {
+      return 0.5;
+    }
+
+    final qpx = p1x - p2x;
+    final qpy = p1y - p2y;
+    final u = (qpx * r1y - qpy * r1x) / denom;
+    return u.clamp(0.0, 1.0);
   }
 
   static double _calculateBearing(PointLatLng start, PointLatLng end) {

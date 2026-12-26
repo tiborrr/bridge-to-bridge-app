@@ -102,6 +102,49 @@ void main() {
       expect(strokes.first.pickIn.roll.isFinite, isTrue);
     });
 
+    test('Locked axis calibration eliminates window-to-window polarity flips and wraps roll at ±180°', () {
+      expect(CatchRotationCalculator.wrapDegrees(179.0 - (-179.0)), closeTo(-2.0, 1e-6));
+      expect(CatchRotationCalculator.wrapDegrees(-179.0 - 179.0), closeTo(2.0, 1e-6));
+
+      // Build 14s of 30 SPM (period = 2000ms) linear + gravity + gyro data
+      final rawAccel = <AccelerometerData>[];
+      final linAccel = <AccelerometerData>[];
+      final gyro = <GyroscopeData>[];
+      for (int i = 0; i < 700; i++) {
+        final t = 10000 + i * 20;
+        final phase = (i * 20) % 2000;
+        // Sharp positive catch surge at phase=400, softer negative return at phase=1400
+        double surge = 0.0;
+        if (phase >= 340 && phase <= 460) {
+          surge = 3.2 * (1.0 - (phase - 400).abs() / 70.0);
+        } else if (phase >= 1340 && phase <= 1460) {
+          surge = -2.9 * (1.0 - (phase - 1400).abs() / 70.0);
+        }
+        linAccel.add(AccelerometerData(timestamp: t, x: surge, y: 0.1, z: 0.0));
+        rawAccel.add(AccelerometerData(timestamp: t, x: surge, y: 0.1, z: 9.81));
+        gyro.add(GyroscopeData(timestamp: t, x: 0.1, y: 0.05, z: 0.0));
+      }
+
+      const locked = LockedAxisCalibration(axis: 0, polarity: 1.0);
+      final phases = <int>[];
+      for (int start = 0; start <= 200; start += 50) {
+        final strokes = CatchRotationCalculator.calculateStrokes(
+          rawAccel.sublist(start, start + 400),
+          gyro.sublist(start, start + 400),
+          30.0,
+          linearAccelData: linAccel.sublist(start, start + 400),
+          lockedAxis: locked,
+        );
+        expect(strokes, isNotEmpty);
+        phases.add((strokes.last.pickIn.timestamp - 10000) % 2000);
+      }
+
+      // Every shifted window detects the exact same catch phase (~400ms), zero 1000ms polarity jumps!
+      for (final p in phases) {
+        expect(p, closeTo(400, 40));
+      }
+    });
+
     test('Returns empty when data is empty', () {
       expect(CatchRotationCalculator.calculateStrokes([], [], 30.0), isEmpty);
     });

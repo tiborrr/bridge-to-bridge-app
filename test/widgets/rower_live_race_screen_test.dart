@@ -20,6 +20,8 @@ import 'package:bridge_to_bridge_app/utils/result.dart';
 
 class _MockTelemetryRepo extends Mock implements TelemetryRepository {}
 
+class _FakeActiveRaceSnapshot extends Fake implements ActiveRaceSnapshot {}
+
 class _FakeLocationClient implements LocationClient {
   final controller = StreamController<Position>.broadcast();
 
@@ -43,6 +45,10 @@ class _FakeLocationClient implements LocationClient {
 }
 
 void main() {
+  setUpAll(() {
+    registerFallbackValue(_FakeActiveRaceSnapshot());
+  });
+
   late _MockTelemetryRepo mockRepo;
   late _FakeLocationClient fakeClient;
   late LocationService locationService;
@@ -72,12 +78,16 @@ void main() {
     mockRepo = _MockTelemetryRepo();
     fakeClient = _FakeLocationClient();
     locationService = LocationService(locationClient: fakeClient);
-    accelController = StreamController<UserAccelerometerEvent>.broadcast();
-    rawAccelController = StreamController<AccelerometerEvent>.broadcast();
-    gyroController = StreamController<GyroscopeEvent>.broadcast();
+    accelController = StreamController<UserAccelerometerEvent>.broadcast(sync: true);
+    rawAccelController = StreamController<AccelerometerEvent>.broadcast(sync: true);
+    gyroController = StreamController<GyroscopeEvent>.broadcast(sync: true);
     teamDataController = StreamController<TeamData>.broadcast();
 
-    when(() => mockRepo.getTrajectoryBenchmark(any(), teamId: any(named: 'teamId'))).thenAnswer(
+    when(() => mockRepo.getTrajectoryBenchmark(
+          any(),
+          teamId: any(named: 'teamId'),
+          boatType: any(named: 'boatType'),
+        )).thenAnswer(
       (_) async => const Success(TrajectoryBenchmark(trajectoryId: 'traj-1')),
     );
     when(() => mockRepo.connectToTeam(any())).thenReturn(null);
@@ -86,6 +96,17 @@ void main() {
     when(() => mockRepo.teamDataStream).thenAnswer((_) => teamDataController.stream);
     when(() => mockRepo.connectionStateStream)
         .thenAnswer((_) => Stream.value(WsConnectionState.connected));
+    when(() => mockRepo.clockUncertaintyMs).thenReturn(15.0);
+    when(() => mockRepo.loadActiveRaceSnapshot()).thenAnswer((_) async => null);
+    when(() => mockRepo.saveActiveRaceSnapshot(any())).thenAnswer((_) async {});
+    when(() => mockRepo.clearActiveRaceSnapshot()).thenAnswer((_) async {});
+    when(() => mockRepo.saveCalibration(
+          mountMode: any(named: 'mountMode'),
+          pitchOffset: any(named: 'pitchOffset'),
+          rollOffset: any(named: 'rollOffset'),
+          lockedAxis: any(named: 'lockedAxis'),
+          lockedPolarity: any(named: 'lockedPolarity'),
+        )).thenAnswer((_) async {});
   });
 
   tearDown(() async {
@@ -104,6 +125,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     bool stopped = false;
+    DateTime fakeNow = DateTime.utc(2026, 6, 14, 10, 0, 0);
     final provider = LiveRaceProvider(
       mockRepo,
       locationService,
@@ -115,16 +137,27 @@ void main() {
       seatNumber: 4,
       side: 'port',
       isStroke: false,
+      mountMode: 'oar',
+      hapticsEnabled: false,
+      clock: () => fakeNow,
       accelerometerStream: accelController.stream,
       rawAccelerometerStream: rawAccelController.stream,
       gyroscopeStream: gyroController.stream,
       analysisInterval: null,
     );
 
-    rawAccelController.add(AccelerometerEvent(0.0, 1.5, 9.7, DateTime.now()));
+    // Feed 25 still samples spanning 2.0 seconds so the honest stillness check succeeds
+    final baseTs = fakeNow;
+    for (int i = 0; i < 25; i++) {
+      fakeNow = baseTs.add(Duration(milliseconds: i * 85));
+      rawAccelController.add(AccelerometerEvent(0.0, 1.5, 9.7, fakeNow));
+    }
     teamDataController.add(TeamData(
       strokeSpm: 30.0,
       syncScore: 88,
+      referenceSource: 'stroke',
+      rateSource: 'stroke',
+      referenceClockUncertaintyMs: 12.0,
       seatPrecisions: [
         SeatPrecision(seat: 8, side: 'port', role: 'stroke', offsetMs: 0),
         SeatPrecision(seat: 4, side: 'port', role: 'rower', offsetMs: -120),
@@ -146,12 +179,25 @@ void main() {
 
     expect(find.text('SLAGTEMPO (SPM)'), findsOneWidget);
     expect(find.textContaining('BANK 4'), findsOneWidget);
-    expect(find.textContaining('TE VROEG'), findsOneWidget);
+    expect(find.textContaining('VROEG'), findsOneWidget);
 
-    // Calibrate gives visible confirmation banner
+    // Calibrate gives honest stillness confirmation banner
     await tester.tap(find.text('KALIBREER'));
     await tester.pump();
-    expect(find.text('Riemhoek gecentreerd ✓'), findsOneWidget);
+    expect(find.textContaining('gekalibreerd'), findsOneWidget);
+
+    // Wet-screen lock: 1 tap engages lock, header lock icon CANNOT unlock, long-press unlocks!
+    await tester.tap(find.byIcon(Icons.lock_open));
+    await tester.pump();
+    expect(find.textContaining('VERGRENDELD'), findsOneWidget);
+    // Tapping header lock icon does NOT unlock (wet-hand protection)
+    await tester.tap(find.byIcon(Icons.lock).first);
+    await tester.pump();
+    expect(find.textContaining('VERGRENDELD'), findsOneWidget);
+    // Long-pressing bottom bar unlocks cleanly
+    await tester.longPress(find.textContaining('VERGRENDELD'));
+    await tester.pumpAndSettle();
+    expect(find.text('STOP'), findsOneWidget);
 
     // Single tap on STOP does NOT immediately exit — opens confirmation dialog
     await tester.tap(find.text('STOP'));
@@ -180,8 +226,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(stopped, isTrue);
 
-    // Wait out the 3s calibration banner timer cleanly
-    await tester.pump(const Duration(seconds: 4));
+    // Wait out the 4s calibration banner timer cleanly
+    await tester.pump(const Duration(seconds: 5));
     provider.dispose();
   });
 }

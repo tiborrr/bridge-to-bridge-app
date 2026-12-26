@@ -35,6 +35,7 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
   late final MapController _mapController;
   bool _autoFollow = true;
   bool _satelliteView = false;
+  bool _headingUp = false;
 
   @override
   void initState() {
@@ -51,6 +52,9 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
           oldWidget.boatPosition!.latitude != widget.boatPosition!.latitude ||
           oldWidget.boatPosition!.longitude != widget.boatPosition!.longitude) {
         _mapController.move(widget.boatPosition!, _mapController.camera.zoom);
+        if (_headingUp) {
+          _mapController.rotate(-widget.boatHeading);
+        }
       }
     }
   }
@@ -264,13 +268,29 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
             child: widget.topOverlay!,
           ),
 
-        // Right-side Map Controls (Fit Course / Layer / Recenter / Zoom)
+        // Right-side Map Controls (Heading-Up / Fit Course / Layer / Recenter / Zoom)
+        // Positioned above bottom overlay & left-cleared from finish badge.
         Positioned(
-          right: 12,
-          bottom: widget.bottomOverlay != null ? 130 : 20,
+          left: 12,
+          bottom: widget.bottomOverlay != null ? 136 : 20,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              FloatingActionButton.small(
+                heroTag: 'heading_up',
+                elevation: 3,
+                backgroundColor: _headingUp ? const Color(0xFF047857) : Colors.white,
+                foregroundColor: _headingUp ? Colors.white : const Color(0xFF021C4B),
+                tooltip: _headingUp ? 'Noord boven' : 'Vaarrichting boven (koers)',
+                onPressed: () {
+                  setState(() {
+                    _headingUp = !_headingUp;
+                    _mapController.rotate(_headingUp ? -widget.boatHeading : 0.0);
+                  });
+                },
+                child: Icon(_headingUp ? Icons.navigation : Icons.explore, size: 19),
+              ),
+              const SizedBox(height: 6),
               FloatingActionButton.small(
                 heroTag: 'fit_course',
                 elevation: 3,
@@ -306,7 +326,7 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
               FloatingActionButton.small(
                 heroTag: 'recenter_map',
                 elevation: 3,
-                backgroundColor: _autoFollow ? const Color(0xFF27AE60) : Colors.white,
+                backgroundColor: _autoFollow ? const Color(0xFF047857) : Colors.white,
                 foregroundColor: _autoFollow ? Colors.white : const Color(0xFF021C4B),
                 tooltip: _autoFollow ? 'Boot volgen' : 'Centreer op boot',
                 onPressed: () {

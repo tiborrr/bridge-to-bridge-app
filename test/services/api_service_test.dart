@@ -98,22 +98,40 @@ void main() {
       verify(() => mockSecureStorage.write(key: 'access_token', value: 'new_access_token')).called(1);
     });
 
-    test('returns false and clears storage if refresh fails', () async {
+    test('preserves tokens and stays logged in on transient network error during refresh', () async {
       when(() => mockSecureStorage.read(key: 'access_token'))
           .thenAnswer((_) async => 'old_token');
       when(() => mockSecureStorage.read(key: 'refresh_token'))
           .thenAnswer((_) async => 'refresh_token');
-      // Set expiration to past
       when(() => mockSecureStorage.read(key: 'access_token_expiration'))
           .thenAnswer((_) async => DateTime.now().subtract(const Duration(minutes: 5)).toIso8601String());
 
-      // Mock failed refresh
-      when(() => mockAppAuth.token(any())).thenThrow(Exception('Refresh failed'));
+      // Transient offline/network failure — MUST NOT wipe credentials or log user out!
+      when(() => mockAppAuth.token(any())).thenThrow(Exception('SocketException: Network unreachable'));
+
+      final result = await apiService.initAuth();
+      expect(result, isTrue);
+      expect(apiService.isAuthenticated, isTrue);
+
+      verifyNever(() => mockSecureStorage.deleteAll());
+    });
+
+    test('returns false and clears storage only on terminal invalid_grant rejection', () async {
+      when(() => mockSecureStorage.read(key: 'access_token'))
+          .thenAnswer((_) async => 'old_token');
+      when(() => mockSecureStorage.read(key: 'refresh_token'))
+          .thenAnswer((_) async => 'refresh_token');
+      when(() => mockSecureStorage.read(key: 'access_token_expiration'))
+          .thenAnswer((_) async => DateTime.now().subtract(const Duration(minutes: 5)).toIso8601String());
+
+      when(() => mockAppAuth.token(any()))
+          .thenThrow(Exception('Token error: invalid_grant (Session not active)'));
       when(() => mockSecureStorage.deleteAll()).thenAnswer((_) => Future<void>.value());
 
       final result = await apiService.initAuth();
       expect(result, isFalse);
-      
+      expect(apiService.isAuthenticated, isFalse);
+
       verify(() => mockSecureStorage.deleteAll()).called(1);
     });
   });

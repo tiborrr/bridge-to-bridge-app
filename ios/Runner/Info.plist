@@ -8,6 +8,12 @@
 	<string>This app needs access to location when open to detect bridge crossings.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>This app needs access to location in the background to detect bridge crossings.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>This app uses motion sensors to measure stroke rate and oar tilt during rowing.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

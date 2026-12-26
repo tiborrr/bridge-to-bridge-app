@@ -14,6 +14,7 @@ import '../services/data_recording_service.dart';
 import '../services/location_service.dart';
 import '../services/user_preferences_service.dart';
 import '../usecases/analyze_telemetry_usecase.dart';
+import '../utils/catch_rotation_calculator.dart';
 import '../utils/result.dart';
 import '../widgets/app_drawer.dart';
 import 'live_race_screen.dart';
@@ -46,10 +47,16 @@ class _DashboardContainerState extends State<DashboardContainer> {
     finishDirectionBearing: 135.0,
   );
 
-  String? _selectedRole;
+  String? _selectedRole; // 'stuur', 'coach', or 'roeier'
   int _seatNumber = 4;
   String _side = 'port';
   bool _isStroke = false;
+  String _mountMode = 'hull'; // 'oar' or 'hull'
+  bool _hapticsEnabled = true;
+  double? _calPitch;
+  double? _calRoll;
+  int? _calAxis;
+  double? _calPolarity;
 
   Trajectory? _selectedTrajectory;
   List<Trajectory> _trajectories = [];
@@ -108,33 +115,64 @@ class _DashboardContainerState extends State<DashboardContainer> {
     }
 
     final warnings = <String>[];
+    List<Trajectory> loadedTrajectories = [];
+    switch (trajResult) {
+      case Success(value: final data):
+        loadedTrajectories = data;
+        if (data.isNotEmpty) {
+          prefsService.cacheTrajectories(data);
+        }
+      case Failure(exception: final e):
+        debugPrint('Fout bij laden trajecten in dashboard: $e');
+        final cached = await prefsService.loadCachedTrajectories();
+        if (cached.isNotEmpty) {
+          loadedTrajectories = cached;
+          warnings.add('Offline — opgeslagen trajecten geladen.');
+        } else {
+          warnings.add('Trajecten konden niet geladen worden (standaard GPX-traject actief).');
+        }
+    }
+    if (loadedTrajectories.isEmpty) {
+      loadedTrajectories = [gpxDefaultTrajectory];
+    }
+
+    List<TeamModel> loadedTeams = [];
+    switch (teamsResult) {
+      case Success(value: final teams):
+        loadedTeams = teams;
+        if (teams.isNotEmpty) {
+          prefsService.cacheTeams(teams);
+        }
+      case Failure(exception: final e):
+        debugPrint('Fout bij laden teams in dashboard: $e');
+        final cached = await prefsService.loadCachedTeams();
+        if (cached.isNotEmpty) {
+          loadedTeams = cached;
+          warnings.add('Offline — opgeslagen teams geladen.');
+        } else {
+          warnings.add('Teams konden niet geladen worden (Solo-modus actief).');
+        }
+    }
+
+    if (!mounted) return;
     setState(() {
       _seatNumber = seat;
       _side = side;
       _isStroke = isStroke;
+      _mountMode = savedSetup.mountMode;
+      _hapticsEnabled = savedSetup.hapticsEnabled;
+      _calPitch = savedSetup.calibratedPitchOffset;
+      _calRoll = savedSetup.calibratedRollOffset;
+      _calAxis = savedSetup.calibratedAxis;
+      _calPolarity = savedSetup.calibratedPolarity;
 
-      switch (trajResult) {
-        case Success(value: final data):
-          _trajectories = data;
-        case Failure(exception: final e):
-          debugPrint('Fout bij laden trajecten in dashboard: $e');
-          warnings.add('Trajecten konden niet geladen worden (standaard GPX-traject actief).');
-      }
-      if (_trajectories.isEmpty) {
-        _trajectories = [gpxDefaultTrajectory];
-      }
+      _trajectories = loadedTrajectories;
       _selectedTrajectory = _trajectories
               .where((t) => t.id == savedSetup.trajectoryId)
               .firstOrNull ??
           _trajectories.first;
 
-      switch (teamsResult) {
-        case Success(value: final teams):
-          _teams = teams;
-        case Failure(exception: final e):
-          debugPrint('Fout bij laden teams in dashboard: $e');
-          warnings.add('Teams konden niet geladen worden (Solo-modus actief).');
-      }
+      _teams = loadedTeams;
       if (_teams.isNotEmpty) {
         _selectedTeam =
             _teams.where((t) => t.id == savedSetup.teamId).firstOrNull ?? _teams.first;
@@ -222,6 +260,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
     int selectedSeat = _seatNumber.clamp(1, maxSeats);
     String selectedSide = _side;
     bool selectedIsStroke = _isStroke;
+    String selectedMount = _mountMode;
 
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
@@ -234,7 +273,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             return SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -283,6 +322,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
                             onPressed: () {
                               setSheetState(() {
                                 selectedSeat = seat;
+                                selectedSide = seat.isEven ? 'port' : 'starboard';
                                 selectedIsStroke = seat == maxSeats;
                               });
                             },
@@ -335,9 +375,42 @@ class _DashboardContainerState extends State<DashboardContainer> {
                           child: _sideToggleButton(
                             label: 'Stuurboord',
                             subtitle: 'Groen',
-                            color: const Color(0xFF27AE60),
+                            color: const Color(0xFF047857),
                             selected: selectedSide == 'starboard',
                             onTap: () => setSheetState(() => selectedSide = 'starboard'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Telefoon-montage (bepaalt beschikbare sensordata)',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF5C5F60),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _mountToggleButton(
+                            label: 'Bank / Boord',
+                            subtitle: 'Alleen slagtempo (SPM)',
+                            icon: Icons.directions_boat,
+                            selected: selectedMount == 'hull',
+                            onTap: () => setSheetState(() => selectedMount = 'hull'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _mountToggleButton(
+                            label: 'Op de Riem',
+                            subtitle: 'SPM + inpik-sync (beta)',
+                            icon: Icons.rowing,
+                            selected: selectedMount == 'oar',
+                            onTap: () => setSheetState(() => selectedMount = 'oar'),
                           ),
                         ),
                       ],
@@ -354,7 +427,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
                         style: TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
                       ),
                       value: selectedIsStroke,
-                      activeThumbColor: const Color(0xFF27AE60),
+                      activeThumbColor: const Color(0xFF047857),
                       onChanged: (v) => setSheetState(() => selectedIsStroke = v),
                     ),
                     const SizedBox(height: 16),
@@ -372,7 +445,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
                           ),
                         ),
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF27AE60),
+                          backgroundColor: const Color(0xFF047857),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                         ),
                       ),
@@ -387,16 +460,76 @@ class _DashboardContainerState extends State<DashboardContainer> {
     );
 
     if (confirmed == true && mounted) {
+      final prefs = context.read<UserPreferencesService>();
       _seatNumber = selectedSeat;
       _side = selectedSide;
       _isStroke = selectedIsStroke;
-      await context.read<UserPreferencesService>().saveRowerSetup(
+      _mountMode = selectedMount;
+      await prefs.saveRowerSetup(
             seatNumber: _seatNumber,
             side: _side,
             isStroke: _isStroke,
+            mountMode: _mountMode,
           );
+      // Reload calibration specifically for the newly selected mount mode!
+      final cal = await prefs.loadCalibrationForMount(_mountMode);
+      _calPitch = cal.pitch;
+      _calRoll = cal.roll;
+      _calAxis = cal.axis;
+      _calPolarity = cal.polarity;
       await _setRole('roeier');
     }
+  }
+
+  Widget _mountToggleButton({
+    required String label,
+    required String subtitle,
+    required IconData icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    const accent = Color(0xFF021C4B);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.1) : const Color(0xFFF9F9F9),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? accent : const Color(0xFFD9DADB),
+            width: selected ? 2.5 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 16, color: selected ? accent : const Color(0xFF5C5F60)),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                      color: selected ? accent : const Color(0xFF1A1C1C),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              style: const TextStyle(fontSize: 11, color: Color(0xFF5C5F60)),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _sideToggleButton({
@@ -452,6 +585,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
   }
 
   Future<void> _clearRole() async {
+    final prefsService = context.read<UserPreferencesService>();
     widget.onHideNavBar?.call(false);
     try {
       await WakelockPlus.disable();
@@ -460,6 +594,16 @@ class _DashboardContainerState extends State<DashboardContainer> {
       DeviceOrientation.portraitUp,
     ]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    // Reload mount-specific calibration & haptics prefs saved during the live session
+    try {
+      final saved = await prefsService.load();
+      _hapticsEnabled = saved.hapticsEnabled;
+      final cal = await prefsService.loadCalibrationForMount(_mountMode);
+      _calPitch = cal.pitch;
+      _calRoll = cal.roll;
+      _calAxis = cal.axis;
+      _calPolarity = cal.polarity;
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _selectedRole = null;
@@ -481,12 +625,20 @@ class _DashboardContainerState extends State<DashboardContainer> {
         _selectedTrajectory!,
         selectedTeam: _isSoloMode ? null : _selectedTeam,
         isSoloMode: _isSoloMode,
-        isSteer: _selectedRole == 'stuur',
+        isSteer: _selectedRole == 'stuur' || _selectedRole == 'coach',
+        isCoachOnly: _selectedRole == 'coach',
         seatNumber: _selectedRole == 'roeier' ? _seatNumber : null,
         side: _selectedRole == 'roeier' ? _side : null,
         isStroke: _selectedRole == 'roeier' ? _isStroke : false,
+        mountMode: _mountMode,
+        hapticsEnabled: _hapticsEnabled,
+        initialPitchOffset: _calPitch,
+        initialRollOffset: _calRoll,
+        initialLockedAxis: (_calAxis != null && _calPolarity != null)
+            ? LockedAxisCalibration(axis: _calAxis!, polarity: _calPolarity!)
+            : null,
       ),
-      child: _selectedRole == 'stuur'
+      child: (_selectedRole == 'stuur' || _selectedRole == 'coach')
           ? LiveRaceScreen(onStop: _clearRole)
           : RowerLiveRaceScreen(onStop: _clearRole),
     );
@@ -735,9 +887,9 @@ class _DashboardContainerState extends State<DashboardContainer> {
                   ),
                   const SizedBox(height: 12),
                   _buildRoleCard(
-                    title: 'Stuur / Coach',
+                    title: 'Stuur (Hoofdopname)',
                     description:
-                        'Tijd, snelheid (/500m), voorsprong t.o.v. PR, live rivierkaart en crew-sync per bank.',
+                        'Tijd, snelheid (/500m), voorsprong t.o.v. PR, live rivierkaart, crew-sync en officiële teamopname.',
                     icon: Icons.explore,
                     accentColor: const Color(0xFF021C4B),
                     onTap: _selectedTrajectory == null ? () {} : () => _setRole('stuur'),
@@ -746,12 +898,21 @@ class _DashboardContainerState extends State<DashboardContainer> {
                   _buildRoleCard(
                     title: 'Roeier',
                     description:
-                        'Staand & liggend scherm. Groot slagtempo (SPM), live sync met Slag en riemhoek-data.',
+                        'Staand & liggend scherm. Groot slagtempo (SPM), live sync met Slag en kanteldata.',
                     subtitleBadge:
-                        'Laatst: Bank ${_seatNumber.clamp(1, _selectedTeam != null ? SloopBoatTypes.defaultSeatsFor(_selectedTeam!.boatType) : 8)} · ${_side == "port" ? "Bakboord" : "Stuurboord"}${_isStroke ? " (Slag)" : ""}',
+                        'Laatst: Bank ${_seatNumber.clamp(1, _selectedTeam != null ? SloopBoatTypes.defaultSeatsFor(_selectedTeam!.boatType) : 8)} · ${_side == "port" ? "Bakboord" : "Stuurboord"}${_isStroke ? " (Slag)" : ""} · ${_mountMode == "oar" ? "Riem" : "Boot"}',
                     icon: Icons.rowing,
-                    accentColor: const Color(0xFF27AE60),
+                    accentColor: const Color(0xFF047857),
                     onTap: _selectedTrajectory == null ? () {} : _promptRowerDetails,
+                  ),
+                  const SizedBox(height: 12),
+                  _buildRoleCard(
+                    title: 'Coach (Meekijken)',
+                    description:
+                        'Volg live crew-sync, slagtempo en kaart vanaf de kant of volgboot zonder dubbele opnames.',
+                    icon: Icons.visibility_outlined,
+                    accentColor: const Color(0xFF1D4ED8),
+                    onTap: _selectedTrajectory == null ? () {} : () => _setRole('coach'),
                   ),
 
                   // 4. GPX Simulation Toggle

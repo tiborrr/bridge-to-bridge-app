@@ -66,6 +66,11 @@ class GeolocatorLocationClient implements LocationClient {
 }
 
 class LocationService extends ChangeNotifier {
+  static const double _maxAcceptedAccuracyMeters = 25.0;
+  static const double _maxPlausibleSpeedMps = 12.0; // ~43 km/h upper bound for gig rowing
+  static const double _minCrossingSpeedMps = 0.5;
+  static const Duration _maxFixAgeForGate = Duration(seconds: 10);
+
   LocationClient _locationClient;
 
   LocationService({LocationClient? locationClient})
@@ -77,12 +82,32 @@ class LocationService extends ChangeNotifier {
       _locationClient is GpxReplayLocationClient ? _locationClient as GpxReplayLocationClient : null;
 
   PointLatLng? _previousLocation;
-  PointLatLng? get currentLocation => _previousLocation;
+  DateTime? _previousTimestamp;
+  PointLatLng? get currentLocation => _lastPosition != null
+      ? PointLatLng(_lastPosition!.latitude, _lastPosition!.longitude)
+      : _previousLocation;
   Position? _lastPosition;
   Position? get lastPosition => _lastPosition;
+  DateTime? _lastFixReceivedAt;
+  DateTime? get lastFixReceivedAt => _lastFixReceivedAt;
+
+  /// Interpolated crossing timestamp for the most recent gate-triggered start or finish.
+  DateTime? lastGateCrossingTimestamp;
+
+  /// True when the last transition into `racing` or `finished` came from a real GPS gate crossing.
+  bool lastTransitionWasGateTriggered = false;
+
   double get currentHeading => _lastPosition?.heading ?? 0.0;
-  double get currentSpeedKmh =>
-      (_lastPosition != null && _lastPosition!.speed > 0) ? _lastPosition!.speed * 3.6 : 0.0;
+  double get currentSpeedKmh {
+    if (_lastPosition == null) return 0.0;
+    if (!isSimulationMode && _lastFixReceivedAt != null) {
+      if (DateTime.now().difference(_lastFixReceivedAt!).inSeconds > 5) {
+        return 0.0;
+      }
+    }
+    return _lastPosition!.speed > 0 ? _lastPosition!.speed * 3.6 : 0.0;
+  }
+
   double? get gpsAccuracyMeters => _lastPosition?.accuracy;
 
   GpsStatus _gpsStatus = GpsStatus.unknown;
@@ -202,7 +227,8 @@ class LocationService extends ChangeNotifier {
       );
       if (position != null) {
         _lastPosition = position;
-        _previousLocation = PointLatLng(position.latitude, position.longitude);
+        _lastFixReceivedAt = DateTime.now();
+        // Do NOT seed _previousLocation from an old low-accuracy fix (prevents false start crossings).
         _gpsStatus = isSimulationMode ? GpsStatus.simulated : GpsStatus.locked;
         _gpsErrorMessage = null;
         notifyListeners();
@@ -210,41 +236,115 @@ class LocationService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  LocationSettings _buildTrackingSettings() =>
+      buildTrackingSettingsForPlatform(defaultTargetPlatform);
+
+  static LocationSettings buildTrackingSettingsForPlatform(TargetPlatform platform) {
+    if (platform == TargetPlatform.android) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 0,
+        intervalDuration: const Duration(milliseconds: 1000),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'Brug tot Brug GPS actief',
+          notificationText: 'Race-timing en brugdetectie lopen op de achtergrond.',
+          enableWakeLock: true,
+        ),
+      );
+    }
+    if (platform == TargetPlatform.iOS || platform == TargetPlatform.macOS) {
+      return AppleSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        activityType: ActivityType.fitness,
+        distanceFilter: 0,
+        pauseLocationUpdatesAutomatically: false,
+        allowBackgroundLocationUpdates: true,
+      );
+    }
+    return const LocationSettings(
+      accuracy: LocationAccuracy.bestForNavigation,
+      distanceFilter: 0,
+    );
+  }
+
   Future<void> startTracking(List<Trajectory> trajectories) async {
     activeTrajectories = trajectories;
     await _positionSubscription?.cancel();
     _positionSubscription = null;
+    _previousLocation = null;
+    _previousTimestamp = null;
 
     final ready = await _ensureLocationReady();
     if (!ready) return;
 
     _positionSubscription = _locationClient
-        .getPositionStream(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 3,
-          ),
-        )
+        .getPositionStream(locationSettings: _buildTrackingSettings())
         .listen(
       (Position position) {
+        final receivedAt = DateTime.now();
         _lastPosition = position;
+        _lastFixReceivedAt = receivedAt;
         _gpsStatus = isSimulationMode ? GpsStatus.simulated : GpsStatus.locked;
         _gpsErrorMessage = null;
+
         final currentLocation = PointLatLng(position.latitude, position.longitude);
+        final fixTime = position.timestamp;
 
         if (currentState == RaceState.waiting || currentState == RaceState.racing) {
           _updateDistanceToTarget(currentLocation);
         }
 
-        if (_previousLocation != null && position.speed > 0.5) {
-          if (currentState == RaceState.waiting) {
-            _checkForStartCrossing(currentLocation);
-          } else if (currentState == RaceState.racing && currentTrajectory != null) {
-            _checkForFinishCrossing(currentLocation);
+        // Guard against poor-accuracy fixes causing false crossings without discarding _previousLocation.
+        final hasAcceptableAccuracy =
+            isSimulationMode || (position.accuracy >= 0 && position.accuracy <= _maxAcceptedAccuracyMeters);
+        if (!hasAcceptableAccuracy) {
+          notifyListeners();
+          return;
+        }
+
+        if (_previousLocation != null && _previousTimestamp != null) {
+          final segMeters = _locationClient.distanceBetween(
+            _previousLocation!.latitude,
+            _previousLocation!.longitude,
+            currentLocation.latitude,
+            currentLocation.longitude,
+          );
+          final dtMs = fixTime.difference(_previousTimestamp!).inMilliseconds;
+          final dtSec = dtMs > 0 ? dtMs / 1000.0 : 0.0;
+
+          // Ignore microscopic jitter (< 1m) without advancing _previousLocation, BUT refresh
+          // _previousTimestamp so lying still near the start bridge for >10s never rejects
+          // the actual start crossing!
+          if (segMeters < 1.0) {
+            _previousTimestamp = fixTime;
+            notifyListeners();
+            return;
+          }
+
+          // Reject impossible GPS teleport spikes (> 12 m/s over intervals >= 0.25s)
+          final impliedSpeedMps = dtSec >= 0.25 ? segMeters / dtSec : position.speed;
+          final isPlausibleSegment = isSimulationMode ||
+              (dtMs >= 0 &&
+                  dtMs <= _maxFixAgeForGate.inMilliseconds &&
+                  (dtSec < 0.25 || impliedSpeedMps <= _maxPlausibleSpeedMps));
+
+          // Use reported GPS speed when valid (>0), otherwise fall back to implied segment speed
+          // so a `-1` speed fix never causes a missed gate crossing!
+          final effectiveSpeedMps = position.speed > 0
+              ? position.speed
+              : (dtSec > 0 ? segMeters / dtSec : _minCrossingSpeedMps);
+
+          if (isPlausibleSegment && effectiveSpeedMps >= _minCrossingSpeedMps) {
+            if (currentState == RaceState.waiting) {
+              _checkForStartCrossing(currentLocation, fixTime);
+            } else if (currentState == RaceState.racing && currentTrajectory != null) {
+              _checkForFinishCrossing(currentLocation, fixTime);
+            }
           }
         }
 
         _previousLocation = currentLocation;
+        _previousTimestamp = fixTime;
         notifyListeners();
       },
       onError: (Object err) {
@@ -257,6 +357,8 @@ class LocationService extends ChangeNotifier {
   /// or for free training sessions).
   void manualStart(Trajectory trajectory) {
     if (currentState == RaceState.racing) return;
+    lastTransitionWasGateTriggered = false;
+    lastGateCrossingTimestamp = null;
     currentTrajectory = trajectory;
     currentState = RaceState.racing;
     _raceStateController.add(RaceState.racing);
@@ -269,16 +371,21 @@ class LocationService extends ChangeNotifier {
   /// Manually finishes an active race.
   void manualFinish() {
     if (currentState != RaceState.racing) return;
+    lastTransitionWasGateTriggered = false;
+    lastGateCrossingTimestamp = null;
     currentState = RaceState.finished;
     _raceStateController.add(RaceState.finished);
     notifyListeners();
   }
 
-  /// Resets the race back to waiting (e.g. when replaying GPX from start or starting a new run).
+  /// Resets the race back to waiting (e.g. false start, GPX replay from start, or Run 2).
   void resetRaceState() {
     currentState = RaceState.waiting;
     currentTrajectory = null;
     _previousLocation = null;
+    _previousTimestamp = null;
+    lastTransitionWasGateTriggered = false;
+    lastGateCrossingTimestamp = null;
     _raceStateController.add(RaceState.waiting);
     _distanceTargetController.add(null);
     notifyListeners();
@@ -288,7 +395,11 @@ class LocationService extends ChangeNotifier {
     _positionSubscription?.cancel();
     _positionSubscription = null;
     _previousLocation = null;
+    _previousTimestamp = null;
     _lastPosition = null;
+    _lastFixReceivedAt = null;
+    lastTransitionWasGateTriggered = false;
+    lastGateCrossingTimestamp = null;
     currentState = RaceState.waiting;
     currentTrajectory = null;
     activeTrajectories = [];
@@ -355,11 +466,17 @@ class LocationService extends ChangeNotifier {
     }
   }
 
-  void _checkForStartCrossing(PointLatLng currentLocation) {
-    if (_previousLocation == null) return;
+  DateTime _interpolateTimestamp(DateTime prevTime, DateTime currTime, double fraction) {
+    final dtMs = currTime.difference(prevTime).inMilliseconds;
+    if (dtMs <= 0) return currTime;
+    return prevTime.add(Duration(milliseconds: (dtMs * fraction).round()));
+  }
+
+  void _checkForStartCrossing(PointLatLng currentLocation, DateTime fixTime) {
+    if (_previousLocation == null || _previousTimestamp == null) return;
 
     for (final trajectory in activeTrajectories) {
-      final started = GeofenceCalculator.hasValidCrossing(
+      final fraction = GeofenceCalculator.crossingFraction(
         boundary: LineSegment(
           PointLatLng(trajectory.startNorthLat, trajectory.startNorthLng),
           PointLatLng(trajectory.startSouthLat, trajectory.startSouthLng),
@@ -368,7 +485,9 @@ class LocationService extends ChangeNotifier {
         expectedBearing: trajectory.startDirectionBearing,
       );
 
-      if (started) {
+      if (fraction != null) {
+        lastTransitionWasGateTriggered = true;
+        lastGateCrossingTimestamp = _interpolateTimestamp(_previousTimestamp!, fixTime, fraction);
         currentState = RaceState.racing;
         currentTrajectory = trajectory;
         _raceStateController.add(RaceState.racing);
@@ -378,10 +497,12 @@ class LocationService extends ChangeNotifier {
     }
   }
 
-  void _checkForFinishCrossing(PointLatLng currentLocation) {
-    if (_previousLocation == null || currentTrajectory == null) return;
+  void _checkForFinishCrossing(PointLatLng currentLocation, DateTime fixTime) {
+    if (_previousLocation == null || _previousTimestamp == null || currentTrajectory == null) {
+      return;
+    }
 
-    final finished = GeofenceCalculator.hasValidCrossing(
+    final fraction = GeofenceCalculator.crossingFraction(
       boundary: LineSegment(
         PointLatLng(currentTrajectory!.finishNorthLat, currentTrajectory!.finishNorthLng),
         PointLatLng(currentTrajectory!.finishSouthLat, currentTrajectory!.finishSouthLng),
@@ -390,7 +511,9 @@ class LocationService extends ChangeNotifier {
       expectedBearing: currentTrajectory!.finishDirectionBearing,
     );
 
-    if (finished) {
+    if (fraction != null) {
+      lastTransitionWasGateTriggered = true;
+      lastGateCrossingTimestamp = _interpolateTimestamp(_previousTimestamp!, fixTime, fraction);
       currentState = RaceState.finished;
       _raceStateController.add(RaceState.finished);
       notifyListeners();
