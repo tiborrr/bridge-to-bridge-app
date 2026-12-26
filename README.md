@@ -22,7 +22,7 @@ A Flutter application for tracking and analyzing rowing times and telemetry for 
 
 ### Prerequisites
 
-- Flutter SDK `^3.7.0` (or compatible `^3.11.3` Dart SDK)
+- Flutter `3.50.1` (pinned in `.mise.toml`; `tool/flutter` resolves a matching `mise` install, a compatible `flutter` on `PATH`, or downloads the pinned SDK automatically)
 - Android Studio / Xcode for device emulation
 
 ### Installation
@@ -31,30 +31,37 @@ A Flutter application for tracking and analyzing rowing times and telemetry for 
 git clone https://github.com/tiborrr/bridge-to-bridge-app.git
 cd bridge-to-bridge-app
 
-# Install dependencies
-flutter pub get
+# Create .env (symlinks main repo .env in worktrees, or copies .env.example) and run pub get
+tool/setup.sh
 ```
 
 ### Environment Configuration
 
-Create or verify `.env` in the root directory:
+`pubspec.yaml` bundles `.env` as an asset. `tool/setup.sh` provisions `.env` from `.env.example` automatically:
+
 ```env
-BACKEND_BASE_URL=https://api.yourdomain.com
-WEBSOCKET_URL=wss://api.yourdomain.com/ws
+API_BASE_URL=https://brug-tot-brug.casteleijn.com
+KEYCLOAK_URL=https://auth.brug-tot-brug.casteleijn.com/realms/bridge-realm
 ```
+
+`WebsocketService` derives its `ws://` / `wss://` endpoint from `API_BASE_URL`.
 
 ---
 
 ## Testing & Quality
 
-All tests can be executed without real hardware or platform channels thanks to decoupled interfaces (`LocationClient`, sensor streams injection):
+All tests run without real hardware or platform channels thanks to decoupled interfaces (`LocationClient`, injected sensor streams):
 
 ```bash
-# Run static analysis
-flutter analyze
+# Run static analysis and all unit/widget tests
+tool/check.sh
 
-# Run all unit, widget, and service tests
-flutter test
+# Render deterministic UI screenshots for all key screens to build/screenshots/
+tool/screenshots.sh
+
+# Invoke the pinned Flutter SDK directly
+tool/flutter analyze --no-fatal-infos
+tool/flutter test
 ```
 
 ### Test Structure

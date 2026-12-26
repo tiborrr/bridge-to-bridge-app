@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Runs Flutter in the version pinned in .mise.toml. Prefers a matching mise
+# install, then a matching Flutter already on PATH, otherwise downloads the
+# pinned stable SDK once into ~/.cache/bridge-to-bridge-app.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+need=$(sed -nE 's/^flutter *= *"([0-9.]+)".*/\1/p' "$root/.mise.toml" 2>/dev/null | head -1)
+need=${need:-3.50.1}
+
+# 1. Check mise install directory directly (works even in untrusted worktrees)
+#    and via `mise where` if mise is installed.
+mise_data="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+for candidate in \
+  "$mise_data/installs/flutter/$need/bin/flutter" \
+  "$mise_data/installs/flutter/$need-stable/bin/flutter"; do
+  if [ -x "$candidate" ]; then
+    exec "$candidate" "$@"
+  fi
+done
+
+if command -v mise >/dev/null 2>&1; then
+  for spec in "flutter@$need" "flutter@$need-stable"; do
+    if mise_dir=$(mise where "$spec" 2>/dev/null) && [ -x "$mise_dir/bin/flutter" ]; then
+      exec "$mise_dir/bin/flutter" "$@"
+    fi
+  done
+fi
+
+# 2. Check a real (non-shim) Flutter on PATH whose version is >= $need.
+if installed=$(command -v flutter 2>/dev/null); then
+  real_bin=$(realpath "$installed" 2>/dev/null || echo "$installed")
+  sdk_dir=$(dirname "$real_bin")
+  have=$(sed -nE 's/.*"frameworkVersion": *"([0-9.]+)".*/\1/p' \
+    "$sdk_dir/cache/flutter.version.json" 2>/dev/null || true)
+  if [ -n "$have" ] && [ "$(printf '%s\n' "$need" "$have" | sort -V | head -1)" = "$need" ]; then
+    exec "$installed" "$@"
+  fi
+fi
+
+# 3. Try `mise x` if mise is available and can provide flutter@$need.
+if command -v mise >/dev/null 2>&1; then
+  if mise x "flutter@$need" -- flutter --version >/dev/null 2>&1; then
+    exec mise x "flutter@$need" -- flutter "$@"
+  fi
+fi
+
+# 4. Fallback: download the pinned stable SDK once into XDG cache.
+sdk="${XDG_CACHE_HOME:-$HOME/.cache}/bridge-to-bridge-app/flutter-$need"
+if [ ! -x "$sdk/bin/flutter" ]; then
+  echo "Downloading Flutter $need to $sdk (once)" >&2
+  base=https://storage.googleapis.com/flutter_infra_release/releases/stable
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64)  url="$base/macos/flutter_macos_arm64_$need-stable.zip" ;;
+    Darwin-x86_64) url="$base/macos/flutter_macos_$need-stable.zip" ;;
+    Linux-x86_64)  url="$base/linux/flutter_linux_$need-stable.tar.xz" ;;
+    *) echo "Install Flutter $need yourself: no download for this machine" >&2; exit 1 ;;
+  esac
+  mkdir -p "$(dirname "$sdk")"
+  tmp=$(mktemp -d "$sdk.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fL --retry 3 --progress-bar -o "$tmp/${url##*/}" "$url"
+  case "$url" in
+    *.zip) unzip -q "$tmp/${url##*/}" -d "$tmp" ;;
+    *)     tar -xf "$tmp/${url##*/}" -C "$tmp" ;;
+  esac
+  [ -d "$sdk" ] || mv "$tmp/flutter" "$sdk"
+  rm -rf "$tmp"
+  trap - EXIT
+fi
+exec "$sdk/bin/flutter" "$@"
