@@ -2,8 +2,8 @@
 
 ## Verification & Pre-Flight Gate
 Before finishing a task or opening a PR:
-- Run `tool/check.sh` (ensures `.env` and packages exist, then runs `tool/flutter analyze --no-fatal-infos` and `tool/flutter test`). It must end with `All checks passed`.
-- For UI changes, also run `tool/screenshots.sh` and inspect the generated PNGs in `build/screenshots/`. Filter to one screen with `tool/screenshots.sh --plain-name <name>`.
+- Run `tool/check.sh` (ensures `.env` and packages exist, runs strict `flutter analyze` failing on errors, warnings, and any actionable info lints, and runs `tool/flutter test`). It must end with `All checks passed`.
+- For UI changes, also run `STRICT_LAYOUT=1 tool/screenshots.sh` (fails on `RenderFlex` overflows, matching CI) and inspect the generated PNGs in `build/screenshots/`. Filter to one screen with `tool/screenshots.sh --plain-name <name>`.
 
 ## Setup & Toolchain
 - Run `tool/setup.sh` first in any fresh checkout or worktree (safe to repeat; T3 Code runs it on worktree creation). It links `.env` from the main checkout when present, otherwise copies `.env.example`, and runs `tool/flutter pub get`.

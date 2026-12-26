@@ -514,8 +514,12 @@ void main() {
   }
 
   /// Allows layout overflow stripes to paint into screenshots without aborting
-  /// capture, while still failing on all other Flutter framework errors.
+  /// capture during local visual debugging. When `STRICT_LAYOUT=true` is passed
+  /// (e.g. in CI), `RenderFlex` overflows fail the test immediately.
   void allowVisualOverflowDuringCapture() {
+    const strictLayout = bool.fromEnvironment('STRICT_LAYOUT');
+    if (strictLayout) return;
+
     final originalOnError = FlutterError.onError;
     FlutterError.onError = (FlutterErrorDetails details) {
       final isOverflow = details.exceptionAsString().contains(
