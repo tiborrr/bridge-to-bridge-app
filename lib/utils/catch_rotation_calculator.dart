@@ -34,22 +34,67 @@ class StrokeCycleData {
   StrokeCycleData({required this.pickIn, this.pickOut});
 }
 
+class LockedAxisCalibration {
+  final int axis; // 0 = x, 1 = y, 2 = z
+  final double polarity; // +1.0 or -1.0
+
+  const LockedAxisCalibration({required this.axis, required this.polarity});
+}
+
 class CatchRotationCalculator {
   static const double _alpha = 0.98; // Complementary filter constant
   static const int _maxGyroSyncToleranceMs = 50;
 
+  /// Wraps an angle difference in degrees into `[-180, +180]`.
+  static double wrapDegrees(double angle) {
+    var wrapped = (angle + 180.0) % 360.0;
+    if (wrapped < 0) wrapped += 360.0;
+    return wrapped - 180.0;
+  }
+
+  /// Determines the dominant linear surge axis and polarity from a sample window so
+  /// oar-mounted catch detection can lock axis + sign across consecutive windows without
+  /// window-to-window polarity flips.
+  static LockedAxisCalibration? detectDominantAxis(List<AccelerometerData> linearAccelData) {
+    if (linearAccelData.length < 15) return null;
+    final n = linearAccelData.length;
+    double sx = 0, sy = 0, sz = 0;
+    for (final d in linearAccelData) {
+      sx += d.x;
+      sy += d.y;
+      sz += d.z;
+    }
+    final mx = sx / n, my = sy / n, mz = sz / n;
+    double vx = 0, vy = 0, vz = 0;
+    for (final d in linearAccelData) {
+      vx += (d.x - mx) * (d.x - mx);
+      vy += (d.y - my) * (d.y - my);
+      vz += (d.z - mz) * (d.z - mz);
+    }
+    final int axis = (vx >= vy && vx >= vz) ? 0 : (vy >= vz ? 1 : 2);
+    final mean = axis == 0 ? mx : (axis == 1 ? my : mz);
+    double minV = 0.0, maxV = 0.0;
+    for (final d in linearAccelData) {
+      final v = (axis == 0 ? d.x : (axis == 1 ? d.y : d.z)) - mean;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    final polarity = minV.abs() > maxV.abs() ? -1.0 : 1.0;
+    return LockedAxisCalibration(axis: axis, polarity: polarity);
+  }
+
   /// Calculates the rotation (pitch/roll) of the oar at the moment of each stroke catch and finish.
   ///
   /// Uses nearest-timestamp alignment (within [_maxGyroSyncToleranceMs]) so independent hardware
-  /// accelerometer and gyroscope streams fuse reliably. Catch peaks are detected on the
-  /// gravity-removed linear surge signal (using [linearAccelData] when supplied, or mean-subtracted
-  /// 3D acceleration vector magnitude otherwise) with an adaptive threshold so smooth horizontal
-  /// boat surges (~2–3.5 m/s²) are always detected without being masked by the 9.81 m/s² gravity vector.
+  /// accelerometer and gyroscope streams fuse reliably. When [lockedAxis] is provided (e.g. locked
+  /// after calibration or first strong rowing window), the linear catch detector uses a fixed axis
+  /// and sign across consecutive windows so catch timestamps never jitter by half a cycle.
   static List<StrokeCycleData> calculateStrokes(
     List<AccelerometerData> accelData,
     List<GyroscopeData> gyroData,
     double expectedSpm, {
     List<AccelerometerData>? linearAccelData,
+    LockedAxisCalibration? lockedAxis,
   }) {
     if (accelData.isEmpty || gyroData.isEmpty || expectedSpm <= 0) {
       return [];
@@ -96,8 +141,11 @@ class CatchRotationCalculator {
         final gyroPitchDelta = g.x * (180 / pi) * dt;
         final gyroRollDelta = g.y * (180 / pi) * dt;
 
+        // Shortest-arc blending for roll so crossings of +/-180 deg never spin wildly.
+        final predictedRoll = wrapDegrees(currentRoll + gyroRollDelta);
+        final rollError = wrapDegrees(accelRoll - predictedRoll);
         currentPitch = _alpha * (currentPitch + gyroPitchDelta) + (1.0 - _alpha) * accelPitch;
-        currentRoll = _alpha * (currentRoll + gyroRollDelta) + (1.0 - _alpha) * accelRoll;
+        currentRoll = wrapDegrees(predictedRoll + (1.0 - _alpha) * rollError);
       }
 
       orientations.add(OrientationData(
@@ -112,17 +160,42 @@ class CatchRotationCalculator {
 
     if (alignedAccel.isEmpty) return [];
 
-    // 2. Build gravity-free surge signal aligned with [orientations] for catch peak detection.
+    // 2. Build gravity-free surge signal aligned with [orientations] and apply a zero-phase
+    // triangular low-pass filter (~0.10s) so wave-chop micro-spikes do not jitter catch times
+    // without flattening genuine impulse peaks into plateaus.
     final bool hasLinear = linearAccelData != null && linearAccelData.length >= 10;
-    final surgeSignal = _buildSurgeSignal(alignedAccel, linearAccelData);
+    final rawSurge = _buildSurgeSignal(
+      alignedAccel,
+      linearAccelData,
+      lockedAxis: lockedAxis,
+    );
+    final spanMs = alignedTimes.length > 1 ? (alignedTimes.last - alignedTimes.first) : 0;
+    final dtAvgMs = (spanMs > 0 && alignedTimes.length > 1)
+        ? spanMs / (alignedTimes.length - 1)
+        : 20.0;
+    final halfWin = max(1, ((50.0 / max(dtAvgMs, 1.0)).round()).clamp(1, 12));
+    final surgeSignal = List<double>.filled(rawSurge.length, 0.0);
+    for (int i = 0; i < rawSurge.length; i++) {
+      final s = max(0, i - halfWin);
+      final e = min(rawSurge.length, i + halfWin + 1);
+      double sum = 0.0;
+      double weightSum = 0.0;
+      for (int j = s; j < e; j++) {
+        final w = (halfWin + 1 - (j - i).abs()).toDouble();
+        sum += rawSurge[j] * w;
+        weightSum += w;
+      }
+      surgeSignal[i] = sum / weightSum;
+    }
+
     final meanSurge = surgeSignal.reduce((a, b) => a + b) / surgeSignal.length;
     final centered = surgeSignal.map((m) => m - meanSurge).toList();
     final variance = centered.fold(0.0, (s, v) => s + v * v) / centered.length;
     final stdDev = sqrt(variance);
 
-    // Adaptive threshold: detects smooth 2.5-3.5 m/s² boat surges on linear accel,
+    // Adaptive threshold: detects smooth 2.5-3.5 m/s² surges on linear accel,
     // while keeping strong peak discrimination on raw gravity-included IMU recordings.
-    final threshold = hasLinear ? max(0.65, 0.55 * stdDev) : max(1.8, 0.85 * stdDev);
+    final threshold = hasLinear ? max(0.65, 0.55 * stdDev) : max(1.2, 0.85 * stdDev);
 
     // 3. Detect Catch Peaks
     final periodMs = (60.0 / expectedSpm) * 1000.0;
@@ -176,8 +249,26 @@ class CatchRotationCalculator {
         }
       }
 
+      // Parabolic peak timestamp refinement across (i-1, i, i+1) for sub-sample catch stability.
+      int refinedCatchTs = orientations[catchIdx].timestamp;
+      if (catchIdx > 0 && catchIdx < centered.length - 1) {
+        final yPrev = centered[catchIdx - 1];
+        final yCurr = centered[catchIdx];
+        final yNext = centered[catchIdx + 1];
+        final denom = (yPrev - 2 * yCurr + yNext);
+        if (denom.abs() > 1e-9) {
+          final shift = (0.5 * (yPrev - yNext) / denom).clamp(-0.5, 0.5);
+          final stepMs = (alignedTimes[catchIdx + 1] - alignedTimes[catchIdx - 1]) / 2.0;
+          refinedCatchTs = (orientations[catchIdx].timestamp + shift * stepMs).round();
+        }
+      }
+
       strokes.add(StrokeCycleData(
-        pickIn: orientations[catchIdx],
+        pickIn: OrientationData(
+          timestamp: refinedCatchTs,
+          pitch: orientations[catchIdx].pitch,
+          roll: orientations[catchIdx].roll,
+        ),
         pickOut: pickOutIdx > catchIdx ? orientations[pickOutIdx] : null,
       ));
     }
@@ -188,10 +279,10 @@ class CatchRotationCalculator {
   /// Extracts a gravity-free surge intensity series aligned 1:1 with [alignedAccel].
   static List<double> _buildSurgeSignal(
     List<AccelerometerData> alignedAccel,
-    List<AccelerometerData>? linearAccelData,
-  ) {
+    List<AccelerometerData>? linearAccelData, {
+    LockedAxisCalibration? lockedAxis,
+  }) {
     if (linearAccelData != null && linearAccelData.length >= 10) {
-      // Pick dominant signed linear axis to avoid 2x peaks from rectified drive/recovery surges.
       final n = linearAccelData.length;
       double sx = 0, sy = 0, sz = 0;
       for (final d in linearAccelData) {
@@ -200,13 +291,22 @@ class CatchRotationCalculator {
         sz += d.z;
       }
       final mx = sx / n, my = sy / n, mz = sz / n;
-      double vx = 0, vy = 0, vz = 0;
-      for (final d in linearAccelData) {
-        vx += (d.x - mx) * (d.x - mx);
-        vy += (d.y - my) * (d.y - my);
-        vz += (d.z - mz) * (d.z - mz);
+
+      int axis;
+      double polarity;
+      if (lockedAxis != null) {
+        axis = lockedAxis.axis;
+        polarity = lockedAxis.polarity;
+      } else {
+        double vx = 0, vy = 0, vz = 0;
+        for (final d in linearAccelData) {
+          vx += (d.x - mx) * (d.x - mx);
+          vy += (d.y - my) * (d.y - my);
+          vz += (d.z - mz) * (d.z - mz);
+        }
+        axis = (vx >= vy && vx >= vz) ? 0 : (vy >= vz ? 1 : 2);
+        polarity = 1.0;
       }
-      final int axis = (vx >= vy && vx >= vz) ? 0 : (vy >= vz ? 1 : 2);
 
       // Two-pointer nearest-neighbor lookup into linear (gravity-removed) acceleration stream
       final out = List<double>.filled(alignedAccel.length, 0.0);
@@ -224,13 +324,13 @@ class CatchRotationCalculator {
         }
         final sample = linearAccelData[linIdx];
         final v = (axis == 0 ? sample.x : (axis == 1 ? sample.y : sample.z)) - mean;
-        out[i] = v;
+        out[i] = v * polarity;
         if (v < minCentered) minCentered = v;
         if (v > maxCentered) maxCentered = v;
       }
-      // Make catch polarity invariant to 180-degree horizontal phone mounts:
-      // if sharper drive surge points negative, invert so catch peaks are positive.
-      if (minCentered.abs() > maxCentered.abs()) {
+
+      // Only auto-invert when no locked polarity is provided.
+      if (lockedAxis == null && minCentered.abs() > maxCentered.abs()) {
         for (int i = 0; i < out.length; i++) {
           out[i] = -out[i];
         }

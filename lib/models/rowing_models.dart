@@ -14,6 +14,34 @@ class TeamInfo {
   }
 }
 
+class RaceSplit {
+  final int distanceMeters;
+  final double elapsedSeconds;
+  final double? speedKmh;
+  final double? spm;
+
+  const RaceSplit({
+    required this.distanceMeters,
+    required this.elapsedSeconds,
+    this.speedKmh,
+    this.spm,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'distance_m': distanceMeters,
+        'elapsed_s': elapsedSeconds,
+        if (speedKmh != null) 'speed_kmh': speedKmh,
+        if (spm != null) 'spm': spm,
+      };
+
+  factory RaceSplit.fromJson(Map<String, dynamic> json) => RaceSplit(
+        distanceMeters: (json['distance_m'] as num?)?.toInt() ?? 0,
+        elapsedSeconds: (json['elapsed_s'] as num?)?.toDouble() ?? 0.0,
+        speedKmh: (json['speed_kmh'] as num?)?.toDouble(),
+        spm: (json['spm'] as num?)?.toDouble(),
+      );
+}
+
 class LeaderboardEntry {
   final int position;
   final TeamInfo team;
@@ -117,6 +145,17 @@ class TrajectoryBenchmark {
   bool get hasTeamPr => teamBestTimeSeconds != null && teamBestTimeSeconds! > 0;
   bool get hasCourseRecord => courseRecordTimeSeconds != null && courseRecordTimeSeconds! > 0;
 
+  Map<String, dynamic> toJson() => {
+        'trajectory_id': trajectoryId,
+        'team_best_time_seconds': teamBestTimeSeconds,
+        'team_best_speed_kmh': teamBestSpeedKmh,
+        'team_best_team_name': teamBestTeamName,
+        'course_record_time_seconds': courseRecordTimeSeconds,
+        'course_record_speed_kmh': courseRecordSpeedKmh,
+        'course_record_team_name': courseRecordTeamName,
+        'course_record_boat_type': courseRecordBoatType,
+      };
+
   factory TrajectoryBenchmark.fromJson(Map<String, dynamic> json) {
     return TrajectoryBenchmark(
       trajectoryId: json['trajectory_id']?.toString() ?? '',
@@ -148,6 +187,12 @@ class HistorySession {
   final String? weatherConditions;
   final String? notes;
   final bool isPersonalBest;
+  final String timingSource;
+  final bool isValidForRanking;
+  final String? clientSessionId;
+  final List<RaceSplit> splits;
+  final double? personalSyncPct;
+  final double? personalAvgOffsetMs;
 
   HistorySession({
     required this.id,
@@ -166,6 +211,12 @@ class HistorySession {
     this.weatherConditions,
     this.notes,
     this.isPersonalBest = false,
+    this.timingSource = 'gate',
+    this.isValidForRanking = true,
+    this.clientSessionId,
+    this.splits = const [],
+    this.personalSyncPct,
+    this.personalAvgOffsetMs,
   });
 
   /// Pace per 500 meters formatted as `M:SS`, derived from [averageSpeedKmh].
@@ -181,6 +232,14 @@ class HistorySession {
   }
 
   factory HistorySession.fromJson(Map<String, dynamic> json) {
+    final rawSplits = json['splits'];
+    final parsedSplits = rawSplits is List
+        ? rawSplits
+            .whereType<Map<String, dynamic>>()
+            .map(RaceSplit.fromJson)
+            .toList()
+        : const <RaceSplit>[];
+
     return HistorySession(
       id: json['id']?.toString() ?? '',
       date: DateTime.tryParse(json['date']?.toString() ?? '') ?? DateTime.now(),
@@ -198,6 +257,12 @@ class HistorySession {
       weatherConditions: json['weather_conditions']?.toString(),
       notes: json['notes']?.toString(),
       isPersonalBest: json['is_personal_best'] == true,
+      timingSource: json['timing_source']?.toString() ?? 'gate',
+      isValidForRanking: json['is_valid_for_ranking'] != false,
+      clientSessionId: json['client_session_id']?.toString(),
+      splits: parsedSplits,
+      personalSyncPct: (json['personal_sync_pct'] as num?)?.toDouble(),
+      personalAvgOffsetMs: (json['personal_avg_offset_ms'] as num?)?.toDouble(),
     );
   }
 }

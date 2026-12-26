@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:bridge_to_bridge_app/services/location_service.dart';
@@ -27,24 +30,24 @@ class FakeLocationClient implements LocationClient {
 
   @override
   double distanceBetween(double startLat, double startLng, double endLat, double endLng) {
-    // Pure calculation without native platform channel
-    // Haversine approximation
-    final dLat = (endLat - startLat) * 111000;
-    final dLng = (endLng - startLng) * 111000 * 0.6; // approx cos(52 deg)
-    return (dLat * dLat + dLng * dLng) > 0 ? (dLat * dLat + dLng * dLng) : 0.0;
+    final dLat = (endLat - startLat) * 111000.0;
+    final dLng = (endLng - startLng) * 111000.0 * 0.61;
+    return sqrt(dLat * dLat + dLng * dLng);
   }
 }
 
 Position createPosition({
   required double latitude,
   required double longitude,
-  double speed = 1.0,
+  double speed = 3.5,
+  double accuracy = 5.0,
+  DateTime? timestamp,
 }) {
   return Position(
     latitude: latitude,
     longitude: longitude,
-    timestamp: DateTime.now(),
-    accuracy: 5.0,
+    timestamp: timestamp ?? DateTime.now(),
+    accuracy: accuracy,
     altitude: 10.0,
     altitudeAccuracy: 1.0,
     heading: 180.0,
@@ -106,7 +109,7 @@ void main() {
       expect(locationService.currentLocation, isNull);
     });
 
-    test('simulates entire race: start line crossing, racing, finish line crossing', () async {
+    test('simulates entire race with interpolated gate crossing timestamps', () async {
       final states = <RaceState>[];
       final distances = <double?>[];
 
@@ -116,32 +119,124 @@ void main() {
       await locationService.startTracking([testTrajectory]);
       expect(locationService.currentState, equals(RaceState.waiting));
 
-      // 1. Boat position north of start line (approaching start line)
-      fakeClient.positionController.add(createPosition(latitude: 52.2520, longitude: 6.1600, speed: 2.0));
-      await pumpEventQueue();
+      final t0 = DateTime.utc(2026, 6, 14, 10, 0, 0);
 
+      // 1. Approach start line (52.25004 is ~4.4m north of 52.25000)
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.25004,
+        longitude: 6.1600,
+        speed: 4.0,
+        timestamp: t0,
+      ));
+      await pumpEventQueue();
       expect(locationService.currentState, equals(RaceState.waiting));
-      expect(distances.isNotEmpty, isTrue);
 
-      // 2. Boat crosses start line moving south (52.2520 -> 52.2480)
-      fakeClient.positionController.add(createPosition(latitude: 52.2480, longitude: 6.1600, speed: 2.5));
+      // 2. Cross start line 2 seconds later (52.24996 is ~4.4m south -> midpoint u = 0.5 -> t0 + 1.0s)
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.24996,
+        longitude: 6.1600,
+        speed: 4.4,
+        timestamp: t0.add(const Duration(seconds: 2)),
+      ));
       await pumpEventQueue();
 
       expect(locationService.currentState, equals(RaceState.racing));
-      expect(states, contains(RaceState.racing));
+      expect(locationService.lastTransitionWasGateTriggered, isTrue);
+      expect(
+        locationService.lastGateCrossingTimestamp!.difference(t0).inMilliseconds,
+        closeTo(1000, 30),
+      );
 
-      // 3. Boat moves toward finish line
-      fakeClient.positionController.add(createPosition(latitude: 52.2420, longitude: 6.1600, speed: 3.0));
+      // 3. Approach finish line
+      final t2 = t0.add(const Duration(seconds: 10));
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.24002,
+        longitude: 6.1600,
+        speed: 4.0,
+        timestamp: t2,
+      ));
       await pumpEventQueue();
 
-      expect(locationService.currentState, equals(RaceState.racing));
-
-      // 4. Boat crosses finish line moving south (52.2420 -> 52.2380)
-      fakeClient.positionController.add(createPosition(latitude: 52.2380, longitude: 6.1600, speed: 3.0));
+      // 4. Cross finish line with speed = -1.0 (Android/iOS sometimes emits -1 when speed unknown)
+      // Implied segment speed (~4.4 m/s) still triggers the crossing cleanly!
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.23994,
+        longitude: 6.1600,
+        speed: -1.0,
+        timestamp: t2.add(const Duration(seconds: 2)),
+      ));
       await pumpEventQueue();
 
       expect(locationService.currentState, equals(RaceState.finished));
-      expect(states, contains(RaceState.finished));
+      expect(locationService.lastTransitionWasGateTriggered, isTrue);
+      // 0.00002 / 0.00008 = 0.25 -> t2 + 500ms
+      expect(
+        locationService.lastGateCrossingTimestamp!.difference(t2).inMilliseconds,
+        closeTo(500, 30),
+      );
+    });
+
+    test('rejects poor-accuracy and teleport fixes without false start', () async {
+      await locationService.startTracking([testTrajectory]);
+      final t0 = DateTime.utc(2026, 6, 14, 10, 0, 0);
+
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.25005,
+        longitude: 6.1600,
+        accuracy: 5.0,
+        timestamp: t0,
+      ));
+      await pumpEventQueue();
+
+      // Poor accuracy fix across start line -> ignored!
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.24990,
+        longitude: 6.1600,
+        accuracy: 45.0,
+        timestamp: t0.add(const Duration(seconds: 1)),
+      ));
+      await pumpEventQueue();
+      expect(locationService.currentState, equals(RaceState.waiting));
+
+      // Impossible 1km teleport in 1 second -> ignored!
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.24100,
+        longitude: 6.1600,
+        accuracy: 5.0,
+        timestamp: t0.add(const Duration(seconds: 2)),
+      ));
+      await pumpEventQueue();
+      expect(locationService.currentState, equals(RaceState.waiting));
+    });
+
+    test('lying stationary >10s near start bridge then crossing still triggers start gate', () async {
+      await locationService.startTracking([testTrajectory]);
+      final t0 = DateTime.utc(2026, 6, 14, 10, 0, 0);
+
+      // Boat waits stationary just before the start line for 20 seconds (1 Hz tiny jitter < 1m)
+      for (int s = 0; s <= 20; s++) {
+        fakeClient.positionController.add(createPosition(
+          latitude: 52.25003,
+          longitude: 6.1600,
+          speed: 0.0,
+          accuracy: 4.0,
+          timestamp: t0.add(Duration(seconds: s)),
+        ));
+        await pumpEventQueue();
+      }
+      expect(locationService.currentState, equals(RaceState.waiting));
+
+      // Boat accelerates cleanly across start line at t = 21s
+      fakeClient.positionController.add(createPosition(
+        latitude: 52.24995,
+        longitude: 6.1600,
+        speed: 3.5,
+        accuracy: 4.0,
+        timestamp: t0.add(const Duration(seconds: 21)),
+      ));
+      await pumpEventQueue();
+      expect(locationService.currentState, equals(RaceState.racing));
+      expect(locationService.lastTransitionWasGateTriggered, isTrue);
     });
 
     test('stopTracking cancels tracking and resets state', () async {
@@ -151,6 +246,33 @@ void main() {
       expect(locationService.currentState, equals(RaceState.waiting));
       expect(locationService.currentTrajectory, isNull);
       expect(locationService.currentLocation, isNull);
+    });
+
+    test('platform GPS settings match AndroidManifest WAKE_LOCK/foreground and iOS Info.plist background keys', () {
+      final android = LocationService.buildTrackingSettingsForPlatform(TargetPlatform.android);
+      expect(android, isA<AndroidSettings>());
+      final androidSettings = android as AndroidSettings;
+      expect(androidSettings.intervalDuration, equals(const Duration(milliseconds: 1000)));
+      expect(androidSettings.distanceFilter, equals(0));
+      expect(androidSettings.foregroundNotificationConfig?.enableWakeLock, isTrue);
+
+      final ios = LocationService.buildTrackingSettingsForPlatform(TargetPlatform.iOS);
+      expect(ios, isA<AppleSettings>());
+      final appleSettings = ios as AppleSettings;
+      expect(appleSettings.allowBackgroundLocationUpdates, isTrue);
+      expect(appleSettings.pauseLocationUpdatesAutomatically, isFalse);
+
+      final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      expect(manifest, contains('android.permission.INTERNET'));
+      expect(manifest, contains('android.permission.ACCESS_FINE_LOCATION'));
+      expect(manifest, contains('android.permission.FOREGROUND_SERVICE'));
+      expect(manifest, contains('android.permission.FOREGROUND_SERVICE_LOCATION'));
+      expect(manifest, contains('android.permission.WAKE_LOCK'));
+
+      final plist = File('ios/Runner/Info.plist').readAsStringSync();
+      expect(plist, contains('NSMotionUsageDescription'));
+      expect(plist, contains('UIBackgroundModes'));
+      expect(plist, contains('<string>location</string>'));
     });
   });
 }

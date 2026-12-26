@@ -5,6 +5,8 @@ class SloopBoatTypes {
     'Kuikensloep',
     'Whaler',
     'Houten Sloep',
+    'Grote Sloep 12',
+    'Sloep 10',
     'Sloep 8',
     'Sloep 6',
     'Gig 8',
@@ -19,6 +21,8 @@ class SloopBoatTypes {
 
   static int defaultSeatsFor(String boatType) {
     final lower = boatType.toLowerCase();
+    if (lower.contains('12')) return 12;
+    if (lower.contains('10')) return 10;
     if (lower.contains('1x')) return 1;
     if (lower.contains('2')) return 2;
     if (lower.contains('4')) return 4;

@@ -146,6 +146,9 @@ final _sampleTeamData = TeamData(
   strokeSpm: 31.0,
   syncScore: 89,
   activeRowers: 8,
+  referenceSource: 'stroke',
+  rateSource: 'stroke',
+  referenceClockUncertaintyMs: 12.0,
   seatPrecisions: [
     SeatPrecision(seat: 8, side: 'port', role: 'stroke', offsetMs: 0, spm: 31.0),
     SeatPrecision(seat: 7, side: 'starboard', role: 'rower', offsetMs: 30, spm: 31.0),
@@ -427,6 +430,34 @@ void main() {
     when(() => repo.isDemoMode).thenReturn(false);
     when(() => repo.dataVersion).thenReturn(ValueNotifier<int>(0));
     when(() => repo.loadPendingUploads()).thenAnswer((_) async => []);
+    when(() => repo.loadPersonalRowerRuns()).thenAnswer(
+      (_) async => [
+        PersonalRowerRun(
+          id: 'run-1',
+          dateUtc: DateTime.utc(2026, 6, 14, 10, 0),
+          trajectoryName: 'Deventer Brug tot Brug',
+          teamName: 'Tyr',
+          seatNumber: 6,
+          mountMode: 'oar',
+          totalSeconds: 272.4,
+          averageSpm: 31.0,
+          personalInSyncPercent: 88,
+          personalAvgOffsetMs: 42.0,
+        ),
+        PersonalRowerRun(
+          id: 'run-2',
+          dateUtc: DateTime.utc(2026, 6, 10, 19, 15),
+          trajectoryName: 'Deventer Brug tot Brug',
+          teamName: 'Tyr',
+          seatNumber: 6,
+          mountMode: 'oar',
+          totalSeconds: 281.0,
+          averageSpm: 29.4,
+          personalInSyncPercent: 82,
+          personalAvgOffsetMs: 55.0,
+        ),
+      ],
+    );
     when(() => repo.flushPendingUploads()).thenAnswer((_) async => 0);
     when(
       () => repo.getLiveDashboard(),
@@ -435,8 +466,11 @@ void main() {
       () => repo.getTrajectoryBenchmark(
         any(),
         teamId: any(named: 'teamId'),
+        boatType: any(named: 'boatType'),
       ),
     ).thenAnswer((_) async => Success(_sampleBenchmark));
+    when(() => repo.clockUncertaintyMs).thenReturn(14.0);
+    when(() => repo.loadActiveRaceSnapshot()).thenAnswer((_) async => null);
     when(
       () => repo.getHistory(
         teamId: any(named: 'teamId'),
@@ -556,6 +590,7 @@ void main() {
     int? seatNumber,
     String? side,
     bool isStroke = false,
+    String mountMode = 'oar',
   }) async {
     await locationService.fetchCurrentLocation();
     final provider = LiveRaceProvider(
@@ -569,21 +604,32 @@ void main() {
       seatNumber: seatNumber,
       side: side,
       isStroke: isStroke,
+      mountMode: mountMode,
+      hapticsEnabled: false,
       accelerometerStream: accelController.stream,
       gyroscopeStream: gyroController.stream,
       analysisInterval: null,
     );
 
-    // Populate active race metrics, traveled path, and team sync state.
+    // Populate physically consistent active race metrics (1.21 km course, 580 m remaining -> 52% done).
     provider.raceState = RaceState.racing;
-    provider.totalRaceDistance = 2250.0;
-    provider.currentDistanceToTarget = 1215.0;
-    provider.elapsedDuration = const Duration(minutes: 2, seconds: 2, milliseconds: 400);
-    provider.benchmark = _sampleBenchmark;
+    provider.totalRaceDistance = 1210.0;
+    provider.currentDistanceToTarget = 580.0;
+    provider.elapsedDuration = const Duration(minutes: 2, seconds: 42, milliseconds: 400);
+    provider.benchmark = const TrajectoryBenchmark(
+      trajectoryId: 'traj-deventer',
+      teamBestTimeSeconds: 318.0,
+      teamBestSpeedKmh: 13.7,
+      teamBestTeamName: 'Tyr',
+      courseRecordTimeSeconds: 304.0,
+      courseRecordSpeedKmh: 14.3,
+      courseRecordTeamName: 'IJsselster',
+      courseRecordBoatType: 'Stokvisvaarder',
+    );
     provider.wsConnectionState = WsConnectionState.connected;
     provider.currentMetrics = const TelemetryAnalysisResult(
       spm: 31.0,
-      pitch: -28.0,
+      pitch: -14.0,
       roll: 3.0,
     );
     provider.traveledPath.addAll(const [
@@ -781,14 +827,20 @@ void main() {
     provider.saveStatus = SessionSaveStatus.saved;
     provider.completedSummary = RaceSummary(
       startTime: DateTime.utc(2026, 6, 14, 10, 0),
-      endTime: DateTime.utc(2026, 6, 14, 10, 4, 28),
-      totalSeconds: 268.4,
+      endTime: DateTime.utc(2026, 6, 14, 10, 5, 16),
+      totalSeconds: 315.6,
       averageSpeedKmh: 13.8,
       averageStrokeRate: 30.8,
       averageSyncScore: 91,
-      deltaVsTargetSeconds: -3.6,
+      deltaVsTargetSeconds: -2.4,
       targetLabel: 'Team PR',
       recordedSessionId: 'session_1234',
+      timingSource: 'gate',
+      isValidForRanking: true,
+      splits: const [
+        RaceSplit(distanceMeters: 500, elapsedSeconds: 129.5, speedKmh: 13.9, spm: 31.2),
+        RaceSplit(distanceMeters: 1000, elapsedSeconds: 260.4, speedKmh: 13.7, spm: 30.5),
+      ],
       trackPoints: 140,
     );
     final boundary = GlobalKey();
@@ -810,6 +862,99 @@ void main() {
 
     expect(find.text('RUN VOLTOOID'), findsOneWidget);
     await capturePng(tester, boundary, '03b_steer_live_finished');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
+  testWidgets('03c_steer_live_daylight', (tester) async {
+    configurePhoneViewport(tester);
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+    );
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: LiveRaceScreen(onStop: () {}, initialDaylightMode: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SNELHEID'), findsOneWidget);
+    await capturePng(tester, boundary, '03c_steer_live_daylight');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
+  testWidgets('03d_steer_live_waiting', (tester) async {
+    configurePhoneViewport(tester);
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+    );
+    provider.raceState = RaceState.waiting;
+    provider.elapsedDuration = Duration.zero;
+    provider.currentDistanceToTarget = 185.0;
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: LiveRaceScreen(onStop: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('START NU'), findsOneWidget);
+    await capturePng(tester, boundary, '03d_steer_live_waiting');
 
     provider.dispose();
     locationService.dispose();
@@ -908,6 +1053,109 @@ void main() {
 
     expect(find.text('SLAGTEMPO (SPM)'), findsOneWidget);
     await capturePng(tester, boundary, '05b_rower_live_landscape');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
+  testWidgets('05c_rower_live_daylight', (tester) async {
+    configurePhoneViewport(tester);
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+      isSteer: false,
+      seatNumber: 6,
+      side: 'port',
+      isStroke: false,
+      mountMode: 'oar',
+    );
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: RowerLiveRaceScreen(onStop: () {}, initialDaylightMode: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SLAGTEMPO (SPM)'), findsOneWidget);
+    await capturePng(tester, boundary, '05c_rower_live_daylight');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
+  testWidgets('05d_rower_live_stale_sync', (tester) async {
+    configurePhoneViewport(tester);
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    when(() => telemetryRepo.connectionStateStream)
+        .thenAnswer((_) => Stream.value(WsConnectionState.reconnecting));
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+      isSteer: false,
+      seatNumber: 6,
+      side: 'port',
+      isStroke: false,
+      mountMode: 'oar',
+    );
+    provider.wsConnectionState = WsConnectionState.reconnecting;
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: RowerLiveRaceScreen(onStop: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SYNC KWIJT'), findsOneWidget);
+    await capturePng(tester, boundary, '05d_rower_live_stale_sync');
 
     provider.dispose();
     locationService.dispose();

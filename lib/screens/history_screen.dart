@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/rowing_models.dart';
 import '../repositories/telemetry_repository.dart';
 import '../services/data_recording_service.dart';
+import '../services/user_preferences_service.dart';
 import '../utils/csv_exporter.dart';
 import '../utils/result.dart';
 import '../widgets/app_drawer.dart';
@@ -24,6 +25,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   String? _selectedTrajectoryFilter;
   String? _selectedTeamFilter;
   int _pendingUploadsCount = 0;
+  List<PersonalRowerRun> _personalRuns = [];
   final Set<String> _expandedIds = {};
   final List<HistorySession> _selectedForCompare = [];
   bool _compareMode = false;
@@ -62,12 +64,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
       pendingCount = pending.length;
     } catch (_) {}
 
+    List<PersonalRowerRun> personalRuns = [];
+    try {
+      personalRuns = await _telemetryRepository.loadPersonalRowerRuns();
+    } catch (_) {}
+
     final result = await _telemetryRepository.getHistory();
     if (!mounted) return;
 
     setState(() {
       _isLoading = false;
       _pendingUploadsCount = pendingCount;
+      _personalRuns = personalRuns;
       switch (result) {
         case Success(value: final data):
           _sessions = data;
@@ -218,15 +226,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   void _toggleCompareSelection(HistorySession session) {
+    if (_selectedForCompare.any((s) => s.id == session.id)) {
+      setState(() => _selectedForCompare.removeWhere((s) => s.id == session.id));
+      return;
+    }
+    if (_selectedForCompare.isNotEmpty &&
+        _selectedForCompare.first.segmentName != session.segmentName) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Kies 2 runs op hetzelfde traject (${_selectedForCompare.first.segmentName}) om eerlijk te vergelijken.',
+          ),
+        ),
+      );
+      return;
+    }
     setState(() {
-      if (_selectedForCompare.any((s) => s.id == session.id)) {
-        _selectedForCompare.removeWhere((s) => s.id == session.id);
-      } else {
-        if (_selectedForCompare.length >= 2) {
-          _selectedForCompare.removeAt(0);
-        }
-        _selectedForCompare.add(session);
+      if (_selectedForCompare.length >= 2) {
+        _selectedForCompare.removeAt(0);
       }
+      _selectedForCompare.add(session);
     });
   }
 
@@ -250,16 +269,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              _compareRow('', 'RUN 1', 'RUN 2', highlight: true),
+              const Divider(height: 12),
               _compareRow('Traject', a.segmentName, b.segmentName),
-              _compareRow('Datum', dateFmt.format(a.date), dateFmt.format(b.date)),
+              _compareRow('Datum', dateFmt.format(a.date.toLocal()), dateFmt.format(b.date.toLocal())),
               _compareRow('Tijd', a.timeStr, b.timeStr, highlight: true),
               _compareRow(
                 'Snelheid',
-                '${a.averageSpeedKmh.toStringAsFixed(1)} km/u',
-                '${b.averageSpeedKmh.toStringAsFixed(1)} km/u',
+                a.averageSpeedKmh > 0 ? '${a.averageSpeedKmh.toStringAsFixed(1)} km/u' : '--',
+                b.averageSpeedKmh > 0 ? '${b.averageSpeedKmh.toStringAsFixed(1)} km/u' : '--',
               ),
               _compareRow('Tempo /500m', a.pacePer500m, b.pacePer500m),
-              _compareRow('Slagtempo', '${a.averageStrokeRate} s/m', '${b.averageStrokeRate} s/m'),
+              _compareRow(
+                'Slagtempo',
+                a.averageStrokeRate > 0 ? '${a.averageStrokeRate} s/m' : '--',
+                b.averageStrokeRate > 0 ? '${b.averageStrokeRate} s/m' : '--',
+              ),
               if (a.syncScore != null || b.syncScore != null)
                 _compareRow(
                   'Crew Sync',
@@ -272,7 +297,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   'Tijdsverschil: ${timeDelta <= 0 ? "-" : "+"}${timeDelta.abs().toStringAsFixed(1)}s (${timeDelta <= 0 ? "Run 1 sneller" : "Run 2 sneller"})',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: timeDelta <= 0 ? const Color(0xFF27AE60) : const Color(0xFFD0021B),
+                    color: timeDelta <= 0 ? const Color(0xFF047857) : const Color(0xFFB91C1C),
                   ),
                 ),
               Text(
@@ -411,23 +436,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
 
     if (_error != null) {
-      return Center(
-        child: Padding(
+      return RefreshIndicator(
+        onRefresh: _loadHistory,
+        child: ListView(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off, size: 48, color: Color(0xFF717C96)),
-              const SizedBox(height: 12),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
+          children: [
+            if (_pendingUploadsCount > 0) _buildPendingUploadsBanner(),
+            if (_personalRuns.isNotEmpty) _buildPersonalRowerTrendCard(),
+            const SizedBox(height: 48),
+            const Icon(Icons.cloud_off, size: 48, color: Color(0xFF717C96)),
+            const SizedBox(height: 12),
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            Center(
+              child: ElevatedButton.icon(
                 onPressed: _loadHistory,
                 icon: const Icon(Icons.refresh),
                 label: const Text('Opnieuw proberen'),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       );
     }
@@ -439,6 +467,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             if (_pendingUploadsCount > 0) _buildPendingUploadsBanner(),
+            if (_personalRuns.isNotEmpty) _buildPersonalRowerTrendCard(),
             const SizedBox(height: 64),
             const Icon(Icons.history, size: 56, color: Color(0xFF717C96)),
             const SizedBox(height: 16),
@@ -472,6 +501,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (_pendingUploadsCount > 0) _buildPendingUploadsBanner(),
+                if (_personalRuns.isNotEmpty) _buildPersonalRowerTrendCard(),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -564,6 +594,137 @@ class _HistoryScreenState extends State<HistoryScreen> {
           final session = filtered[index - 1];
           return _buildHistoryCard(session, textTheme);
         },
+      ),
+    );
+  }
+
+  Widget _buildPersonalRowerTrendCard() {
+    final recent = _personalRuns.take(5).toList();
+    final withSync = recent.where((r) => r.personalInSyncPercent != null).toList();
+    final withSpm = recent.where((r) => r.averageSpm != null).toList();
+    final avgSync = withSync.isNotEmpty
+        ? (withSync.map((r) => r.personalInSyncPercent!).reduce((a, b) => a + b) / withSync.length)
+            .round()
+        : null;
+    final avgSpm = withSpm.isNotEmpty
+        ? withSpm.map((r) => r.averageSpm!).reduce((a, b) => a + b) / withSpm.length
+        : null;
+    final latest = recent.first;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F9FF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFBAE6FD)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.rowing, color: Color(0xFF0369A1), size: 18),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Jouw persoonlijke roeistats',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF0C4A6E),
+                  ),
+                ),
+              ),
+              Text(
+                '${_personalRuns.length} runs',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF0369A1),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              if (avgSync != null)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'GEM. SYNC',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0369A1),
+                        ),
+                      ),
+                      Text(
+                        '$avgSync%',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF065F46),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (avgSpm != null)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'GEM. SLAGTEMPO',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF0369A1),
+                        ),
+                      ),
+                      Text(
+                        '${avgSpm.toStringAsFixed(1)} s/m',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF0C4A6E),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'LAATSTE RUN',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0369A1),
+                      ),
+                    ),
+                    Text(
+                      latest.personalInSyncPercent != null
+                          ? '${latest.personalInSyncPercent}% (±${(latest.personalAvgOffsetMs ?? 0).round()}ms)'
+                          : '${latest.averageSpm?.toStringAsFixed(0) ?? '--'} s/m',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF1E3A8A),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -668,14 +829,31 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF27AE60).withValues(alpha: 0.14),
+                        color: const Color(0xFF047857).withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: const Text(
                         'PR',
                         style: TextStyle(
-                          color: Color(0xFF27AE60),
+                          color: Color(0xFF047857),
                           fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    )
+                  else if (!session.isValidForRanking)
+                    Container(
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFB45309).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        session.timingSource == 'partial' ? 'Onvolledig' : 'Handmatig',
+                        style: const TextStyle(
+                          color: Color(0xFFB45309),
+                          fontSize: 10,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -735,7 +913,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${session.averageSpeedKmh.toStringAsFixed(1)} km/u',
+                          session.averageSpeedKmh > 0
+                              ? '${session.averageSpeedKmh.toStringAsFixed(1)} km/u'
+                              : '--',
                           style: textTheme.titleMedium?.copyWith(
                             color: const Color(0xFF1D3261),
                             fontWeight: FontWeight.bold,
@@ -743,7 +923,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ),
                         Text(
                           '${session.pacePer500m} /500m',
-                          style: const TextStyle(fontSize: 12, color: Color(0xFF27AE60), fontWeight: FontWeight.w600),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF047857),
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ],
                     ),
@@ -759,7 +943,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${session.averageStrokeRate} s/m',
+                          session.averageStrokeRate > 0 ? '${session.averageStrokeRate} s/m' : '--',
                           style: textTheme.titleMedium?.copyWith(
                             color: const Color(0xFF1D3261),
                             fontWeight: FontWeight.bold,
@@ -789,8 +973,50 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       _detailChip(Icons.wb_cloudy_outlined, session.weatherConditions!),
                     if (session.syncScore != null)
                       _detailChip(Icons.groups, 'Crew Sync ${session.syncScore}%'),
+                    if (session.personalSyncPct != null)
+                      _detailChip(
+                        Icons.person,
+                        'Jouw sync ${session.personalSyncPct!.round()}%${session.personalAvgOffsetMs != null ? " (±${session.personalAvgOffsetMs!.round()}ms)" : ""}',
+                      ),
                   ],
                 ),
+                if (session.splits.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Splits',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF5C5F60),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ...session.splits.map((sp) {
+                    final m = sp.elapsedSeconds ~/ 60;
+                    final s = (sp.elapsedSeconds % 60).toStringAsFixed(1).padLeft(4, '0');
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('${sp.distanceMeters} m', style: const TextStyle(fontSize: 12)),
+                          Text(
+                            '${m.toString().padLeft(2, '0')}:$s',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            sp.speedKmh != null ? '${sp.speedKmh!.toStringAsFixed(1)} km/u' : '--',
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+                          ),
+                          Text(
+                            sp.spm != null ? '${sp.spm!.toStringAsFixed(0)} s/m' : '--',
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
                 if (session.notes != null && session.notes!.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   Text(

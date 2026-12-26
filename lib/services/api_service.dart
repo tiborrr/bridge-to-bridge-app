@@ -100,6 +100,13 @@ class ApiService {
       _isDemoMode = false;
       return true;
     } catch (e) {
+      // Only treat the user as logged out if the server explicitly revoked/rejected the token
+      // and cleared credentials. On transient network/offline failures, keep the user signed in
+      // so they can still start an offline race using cached teams & courses.
+      if (_accessToken != null) {
+        _isDemoMode = false;
+        return true;
+      }
       return false;
     }
   }
@@ -132,6 +139,18 @@ class ApiService {
     return _accessToken;
   }
 
+  /// Returns true only when an OAuth error indicates the refresh token itself was
+  /// rejected/revoked by Keycloak (`invalid_grant`, `invalid_token`, `unauthorized_client`).
+  /// Transient network, DNS, timeout, or 5xx errors return false so credentials are preserved!
+  bool _isTerminalAuthRejection(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('invalid_grant') ||
+        msg.contains('invalid_token') ||
+        msg.contains('unauthorized_client') ||
+        msg.contains('session not active') ||
+        msg.contains('token is not active');
+  }
+
   Future<bool> _refreshTokens() async {
     if (_refreshToken == null) return false;
 
@@ -154,7 +173,9 @@ class ApiService {
       }
     } catch (e) {
       debugPrint('Exception during token refresh: $e');
-      await logout();
+      if (_isTerminalAuthRejection(e)) {
+        await logout();
+      }
     }
     return false;
   }
@@ -295,12 +316,18 @@ class ApiService {
   Future<Result<TrajectoryBenchmark, Exception>> fetchTrajectoryBenchmark(
     String trajectoryId, {
     String? teamId,
+    String? boatType,
   }) async {
     if (_isDemoMode) {
       return Success(_demoStore.benchmarkFor(trajectoryId, teamId: teamId));
     }
     try {
-      final query = teamId != null && teamId.isNotEmpty ? '?team_id=$teamId' : '';
+      final params = <String, String>{};
+      if (teamId != null && teamId.isNotEmpty) params['team_id'] = teamId;
+      if (boatType != null && boatType.isNotEmpty) params['boat_type'] = boatType;
+      final query = params.isEmpty
+          ? ''
+          : '?${params.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
       final data = await _get('/trajectories/$trajectoryId/benchmark$query');
       return Success(TrajectoryBenchmark.fromJson(data));
     } on Exception catch (e) {
@@ -378,21 +405,33 @@ class ApiService {
     required DateTime startTime,
     required DateTime endTime,
     required double totalTimeSeconds,
-    required double averageSpeedKmh,
-    required double averageStrokeRate,
+    double? averageSpeedKmh,
+    double? averageStrokeRate,
     int? syncScore,
     String? windConditions,
     String? weatherConditions,
     String? notes,
+    String? clientSessionId,
+    String timingSource = 'gate',
+    bool isValidForRanking = true,
+    List<RaceSplit> splits = const [],
+    double? personalSyncPct,
+    double? personalAvgOffsetMs,
   }) async {
     if (_isDemoMode) {
       final mins = (totalTimeSeconds ~/ 60).toString().padLeft(2, '0');
       final secs = (totalTimeSeconds % 60).toStringAsFixed(1).padLeft(4, '0');
       final team = _demoStore.teams.where((t) => t.id == teamId).firstOrNull;
       final traj = _demoStore.trajectories.where((t) => t.id == trajectoryId).firstOrNull;
+      if (clientSessionId != null) {
+        final existing = _demoStore.history
+            .where((h) => h.clientSessionId == clientSessionId)
+            .firstOrNull;
+        if (existing != null) return Success(existing);
+      }
       final session = HistorySession(
         id: 'demo-session-${DateTime.now().millisecondsSinceEpoch}',
-        date: endTime,
+        date: endTime.toUtc(),
         segmentName: traj?.name ?? 'Deventer Brug tot Brug',
         trajectoryId: trajectoryId,
         teamId: team?.id ?? teamId,
@@ -400,12 +439,18 @@ class ApiService {
         boatType: team?.boatType ?? 'Stokvisvaarder',
         timeStr: '$mins:$secs',
         totalTimeSeconds: totalTimeSeconds,
-        averageSpeedKmh: averageSpeedKmh,
-        averageStrokeRate: averageStrokeRate.round(),
+        averageSpeedKmh: averageSpeedKmh ?? 0.0,
+        averageStrokeRate: averageStrokeRate?.round() ?? 0,
         syncScore: syncScore,
         windConditions: windConditions,
         weatherConditions: weatherConditions,
         notes: notes,
+        timingSource: timingSource,
+        isValidForRanking: isValidForRanking && timingSource == 'gate',
+        clientSessionId: clientSessionId,
+        splits: splits,
+        personalSyncPct: personalSyncPct,
+        personalAvgOffsetMs: personalAvgOffsetMs,
       );
       _demoStore.history.insert(0, session);
       return Success(session);
@@ -414,16 +459,23 @@ class ApiService {
       final body = <String, dynamic>{
         'team_id': teamId,
         'trajectory_id': trajectoryId,
-        'start_time': startTime.toIso8601String(),
-        'end_time': endTime.toIso8601String(),
+        'start_time': startTime.toUtc().toIso8601String(),
+        'end_time': endTime.toUtc().toIso8601String(),
         'total_time_seconds': totalTimeSeconds,
-        'average_speed_kmh': averageSpeedKmh,
-        'average_stroke_rate': averageStrokeRate,
+        if (averageSpeedKmh != null) 'average_speed_kmh': averageSpeedKmh,
+        if (averageStrokeRate != null) 'average_stroke_rate': averageStrokeRate,
         if (syncScore != null) 'sync_score': syncScore,
         if (windConditions != null && windConditions.isNotEmpty) 'wind_conditions': windConditions,
         if (weatherConditions != null && weatherConditions.isNotEmpty)
           'weather_conditions': weatherConditions,
         if (notes != null && notes.isNotEmpty) 'notes': notes,
+        if (clientSessionId != null && clientSessionId.isNotEmpty)
+          'client_session_id': clientSessionId,
+        'timing_source': timingSource,
+        'is_valid_for_ranking': isValidForRanking && timingSource == 'gate',
+        if (splits.isNotEmpty) 'splits': splits.map((s) => s.toJson()).toList(),
+        if (personalSyncPct != null) 'personal_sync_pct': personalSyncPct,
+        if (personalAvgOffsetMs != null) 'personal_avg_offset_ms': personalAvgOffsetMs,
       };
       final data = await _post('/history/', body: body);
       return Success(HistorySession.fromJson(data));

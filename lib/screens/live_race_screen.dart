@@ -13,8 +13,13 @@ import '../widgets/race_summary_overlay.dart';
 
 class LiveRaceScreen extends StatefulWidget {
   final VoidCallback onStop;
+  final bool? initialDaylightMode;
 
-  const LiveRaceScreen({super.key, required this.onStop});
+  const LiveRaceScreen({
+    super.key,
+    required this.onStop,
+    this.initialDaylightMode,
+  });
 
   @override
   State<LiveRaceScreen> createState() => _LiveRaceScreenState();
@@ -22,12 +27,15 @@ class LiveRaceScreen extends StatefulWidget {
 
 class _LiveRaceScreenState extends State<LiveRaceScreen> {
   int _selectedView = 0; // 0: Metrics dashboard, 1: Live map
-  bool _daylightMode = false;
+  late bool _daylightMode;
 
   @override
   void initState() {
     super.initState();
-    _loadPrefs();
+    _daylightMode = widget.initialDaylightMode ?? false;
+    if (widget.initialDaylightMode == null) {
+      _loadPrefs();
+    }
   }
 
   Future<void> _loadPrefs() async {
@@ -47,6 +55,18 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     } catch (_) {}
   }
 
+  // WCAG AAA contrast-verified palette (>= 7:1 on white in daylight, >= 7:1 on dark)
+  Color get _greenAccent =>
+      _daylightMode ? const Color(0xFF065F46) : const Color(0xFF34D399);
+  Color get _amberAccent =>
+      _daylightMode ? const Color(0xFF92400E) : const Color(0xFFFBBF24);
+  Color get _redAccent =>
+      _daylightMode ? const Color(0xFF991B1B) : const Color(0xFFF87171);
+  Color get _blueAccent =>
+      _daylightMode ? const Color(0xFF1E40AF) : const Color(0xFF60A5FA);
+  Color get _mutedAccent =>
+      _daylightMode ? const Color(0xFF334155) : const Color(0xFF94A3B8);
+
   @override
   Widget build(BuildContext context) {
     return Consumer<LiveRaceProvider>(
@@ -62,13 +82,13 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
           );
         }
 
-        final bgColor = _daylightMode ? const Color(0xFFF2F4F8) : Colors.black;
+        final bgColor = _daylightMode ? const Color(0xFFF1F5F9) : Colors.black;
         final cardBg = _daylightMode ? Colors.white : const Color(0xFF161A20);
         final textPrimary = _daylightMode ? const Color(0xFF0A1628) : Colors.white;
-        final textSecondary = _daylightMode ? const Color(0xFF4A5568) : const Color(0xFFB8C2CC);
-        final cardBorder = _daylightMode ? const Color(0xFFCBD5E1) : const Color(0xFF3A4250);
+        final textSecondary = _daylightMode ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+        final cardBorder = _daylightMode ? const Color(0xFF94A3B8) : const Color(0xFF3A4250);
 
-        final speedVal = provider.currentSpeedKmh > 0.1
+        final speedVal = (!provider.isGpsStale && provider.currentSpeedKmh > 0.1)
             ? provider.currentSpeedKmh.toStringAsFixed(1)
             : '--';
         final paceVal = provider.currentPacePer500mText;
@@ -98,7 +118,50 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                     textSecondary: textSecondary,
                   ),
 
-                  // Inline GPX Simulation Controls (collapsed by default so zero telemetry overlap)
+                  // Crash Recovery Banner
+                  if (provider.recoverableRaceSnapshot != null)
+                    Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _amberAccent.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: _amberAccent, width: 1.5),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.restore, color: _amberAccent, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Afgebroken race gevonden — tijd hervatten?',
+                              style: TextStyle(
+                                color: textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: provider.dismissRecoveredRace,
+                            child: Text('Negeer', style: TextStyle(color: textSecondary)),
+                          ),
+                          ElevatedButton(
+                            onPressed: provider.resumeRecoveredRace,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _greenAccent,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            ),
+                            child: const Text(
+                              'Herstel',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Inline GPX Simulation Controls (collapsed by default)
                   if (provider.isSimulationMode)
                     const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -108,109 +171,125 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                       ),
                     ),
 
-                // GPS Warning Banner (only if error/permission issue)
-                if (provider.gpsErrorMessage != null)
-                  Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFD0021B).withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFFD0021B)),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.gps_off, color: Color(0xFFD0021B), size: 16),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            provider.gpsErrorMessage!,
-                            style: TextStyle(
-                              color: textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                  // GPS Error or Stale Warning Banner
+                  if (provider.gpsErrorMessage != null || provider.isGpsStale)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: (provider.gpsErrorMessage != null ? _redAccent : _amberAccent)
+                            .withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: provider.gpsErrorMessage != null ? _redAccent : _amberAccent,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.gps_off,
+                            color: provider.gpsErrorMessage != null ? _redAccent : _amberAccent,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              provider.gpsErrorMessage ??
+                                  'GPS-signaal verouderd (> 5s geen fix) — snelheid gepauzeerd',
+                              style: TextStyle(
+                                color: textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+
+                  // MAIN VIEW: Metrics Dashboard OR Live River Map
+                  Expanded(
+                    child: _selectedView == 0
+                        ? OrientationBuilder(
+                            builder: (context, orientation) {
+                              return _buildMetricsBody(
+                                provider: provider,
+                                isLandscape: orientation == Orientation.landscape,
+                                cardBg: cardBg,
+                                cardBorder: cardBorder,
+                                textPrimary: textPrimary,
+                                textSecondary: textSecondary,
+                                speedVal: speedVal,
+                                paceVal: paceVal,
+                                spmVal: spmVal,
+                                leadLag: leadLag,
+                              );
+                            },
+                          )
+                        : LiveRaceMap(
+                            trajectory: provider.selectedTrajectory,
+                            boatPosition: boatPos,
+                            boatHeading: provider.currentHeading,
+                            boatSpeedKmh: provider.currentSpeedKmh,
+                            traveledPath: provider.traveledPath,
+                            topOverlay: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0B1120).withValues(alpha: 0.94),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: const Color(0xFF475569), width: 1.5),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                                children: [
+                                  _buildHudMetric('TIJD', provider.formattedElapsedTime, Colors.white),
+                                  _buildHudMetric('KM/U', speedVal, const Color(0xFF34D399)),
+                                  _buildHudMetric('SPM', spmVal, Colors.white),
+                                  _buildHudMetric(
+                                    'DOEL',
+                                    leadLag == null
+                                        ? '--'
+                                        : (leadLag == 0
+                                            ? '0s'
+                                            : (leadLag < 0
+                                                ? '-${leadLag.abs()}s'
+                                                : '+${leadLag}s')),
+                                    leadLag == null
+                                        ? const Color(0xFFCBD5E1)
+                                        : (leadLag <= 0
+                                            ? const Color(0xFF34D399)
+                                            : const Color(0xFFF87171)),
+                                  ),
+                                  _buildHudMetric(
+                                    'AFSTAND',
+                                    provider.distanceText,
+                                    const Color(0xFFFBBF24),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            bottomOverlay: Container(
+                              color: bgColor.withValues(alpha: 0.94),
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildProgressBar(provider, textSecondary),
+                                  _buildActionButtons(context, provider),
+                                ],
+                              ),
+                            ),
+                          ),
                   ),
 
-                // MAIN VIEW: Metrics Dashboard OR Live River Map
-                Expanded(
-                  child: _selectedView == 0
-                      ? OrientationBuilder(
-                          builder: (context, orientation) {
-                            return _buildMetricsBody(
-                              provider: provider,
-                              isLandscape: orientation == Orientation.landscape,
-                              cardBg: cardBg,
-                              cardBorder: cardBorder,
-                              textPrimary: textPrimary,
-                              textSecondary: textSecondary,
-                              speedVal: speedVal,
-                              paceVal: paceVal,
-                              spmVal: spmVal,
-                              leadLag: leadLag,
-                            );
-                          },
-                        )
-                      : LiveRaceMap(
-                          trajectory: provider.selectedTrajectory,
-                          boatPosition: boatPos,
-                          boatHeading: provider.currentHeading,
-                          boatSpeedKmh: provider.currentSpeedKmh,
-                          traveledPath: provider.traveledPath,
-                          topOverlay: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0E1525).withValues(alpha: 0.92),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: const Color(0xFF3A4250)),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                _buildHudMetric('TIJD', provider.formattedElapsedTime, Colors.white),
-                                _buildHudMetric('SNELHEID', '$speedVal km/u', const Color(0xFF27AE60)),
-                                _buildHudMetric('SPM', spmVal, Colors.white),
-                                _buildHudMetric(
-                                  'VERSCHIL',
-                                  leadLag == null
-                                      ? '--'
-                                      : (leadLag <= 0 ? '-${leadLag.abs()}s' : '+${leadLag}s'),
-                                  leadLag == null
-                                      ? const Color(0xFFB8C2CC)
-                                      : (leadLag <= 0
-                                          ? const Color(0xFF27AE60)
-                                          : const Color(0xFFD0021B)),
-                                ),
-                                _buildHudMetric('AFSTAND', provider.distanceText, const Color(0xFFF2994A)),
-                              ],
-                            ),
-                          ),
-                          bottomOverlay: Container(
-                            color: bgColor.withValues(alpha: 0.92),
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _buildProgressBar(provider, textSecondary),
-                                _buildActionButtons(context, provider),
-                              ],
-                            ),
-                          ),
-                        ),
-                ),
-
-                if (_selectedView == 0) ...[
-                  _buildProgressBar(provider, textSecondary),
-                  _buildActionButtons(context, provider),
+                  if (_selectedView == 0) ...[
+                    _buildProgressBar(provider, textSecondary),
+                    _buildActionButtons(context, provider),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
           ),
         );
       },
@@ -223,66 +302,80 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textSecondary,
   }) {
     final isRacing = provider.raceState == RaceState.racing;
-    final stateColor = isRacing ? const Color(0xFF27AE60) : const Color(0xFFF2994A);
-    final stateText = isRacing ? 'RACE' : 'WACHT';
+    final stateColor = isRacing ? _greenAccent : _amberAccent;
+    final stateText = provider.isCoachOnly
+        ? 'COACH'
+        : (isRacing ? 'RACE' : 'WACHT');
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Row(
         children: [
-          // State pill
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-            decoration: BoxDecoration(
-              color: stateColor.withValues(alpha: 0.2),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: stateColor, width: 1.5),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isRacing ? Icons.directions_boat : Icons.hourglass_top,
-                  color: stateColor,
-                  size: 13,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  stateText,
-                  style: TextStyle(color: stateColor, fontSize: 11, fontWeight: FontWeight.w800),
-                ),
-              ],
+          // Left status pills wrapped in horizontal scroll so long labels (WACHT + GEEN GPS + Crew 12)
+          // never overflow on narrow 360-390px phones.
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: _daylightMode ? Colors.white : stateColor.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: stateColor, width: 1.5),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          provider.isCoachOnly
+                              ? Icons.visibility
+                              : (isRacing ? Icons.directions_boat : Icons.hourglass_top),
+                          color: stateColor,
+                          size: 12,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          stateText,
+                          style: TextStyle(color: stateColor, fontSize: 10, fontWeight: FontWeight.w800),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  _buildGpsPill(provider),
+                  if (!provider.isSoloMode) ...[
+                    const SizedBox(width: 4),
+                    _buildCrewPill(provider),
+                  ],
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 5),
-          // GPS Pill
-          _buildGpsPill(provider),
-          if (!provider.isSoloMode) ...[
-            const SizedBox(width: 5),
-            _buildCrewPill(provider),
-          ],
-          const Spacer(),
-          // Daylight toggle
+          const SizedBox(width: 4),
+          // Daylight toggle (40px touch area)
           IconButton(
             tooltip: _daylightMode ? 'Nachtmodus' : 'Zonlichtmodus (hoog contrast)',
             icon: Icon(
               _daylightMode ? Icons.dark_mode : Icons.wb_sunny,
-              color: _daylightMode ? const Color(0xFF021C4B) : const Color(0xFFF2C94C),
-              size: 19,
+              color: _daylightMode ? const Color(0xFF0A1628) : const Color(0xFFFBBF24),
+              size: 21,
             ),
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
             visualDensity: VisualDensity.compact,
             onPressed: _toggleDaylightMode,
           ),
           const SizedBox(width: 4),
-          // Compact View Switcher (METRICS / KAART) — fits cleanly on 360px+ screens with zero overflow
+          // Compact View Switcher (METRICS / KAART) — >= 38px height for wet hands
           Container(
             decoration: BoxDecoration(
               color: _daylightMode ? Colors.white : const Color(0xFF1E222A),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                color: _daylightMode ? const Color(0xFFCBD5E1) : const Color(0xFF3A4250),
+                color: _daylightMode ? const Color(0xFF64748B) : const Color(0xFF475569),
               ),
             ),
             child: Row(
@@ -304,9 +397,9 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
       onTap: () => setState(() => _selectedView = index),
       borderRadius: BorderRadius.circular(9),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFF27AE60) : Colors.transparent,
+          color: selected ? _greenAccent : Colors.transparent,
           borderRadius: BorderRadius.circular(9),
         ),
         child: Text(
@@ -315,8 +408,8 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
             fontSize: 11,
             fontWeight: FontWeight.w800,
             color: selected
-                ? Colors.black
-                : (_daylightMode ? const Color(0xFF021C4B) : Colors.white70),
+                ? (_daylightMode ? Colors.white : const Color(0xFF052E16))
+                : (_daylightMode ? const Color(0xFF0A1628) : Colors.white),
           ),
         ),
       ),
@@ -324,52 +417,58 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
   }
 
   Widget _buildGpsPill(LiveRaceProvider provider) {
+    if (provider.isGpsStale) {
+      return _statusChip(_amberAccent, 'GPS OUD', Icons.satellite_alt);
+    }
     final (Color color, String label) = switch (provider.gpsStatus) {
-      GpsStatus.simulated => (const Color(0xFFF2994A), 'SIM'),
+      GpsStatus.simulated => (_amberAccent, 'SIM'),
       GpsStatus.locked => (
-          const Color(0xFF27AE60),
+          _greenAccent,
           provider.gpsAccuracyMeters != null
               ? 'GPS ±${provider.gpsAccuracyMeters!.round()}m'
               : 'GPS'
         ),
-      GpsStatus.acquiring => (const Color(0xFFF2C94C), 'GPS...'),
+      GpsStatus.acquiring => (_amberAccent, 'GPS...'),
       GpsStatus.disabled ||
       GpsStatus.permissionDenied ||
       GpsStatus.permissionDeniedForever =>
-        (const Color(0xFFD0021B), 'GEEN GPS'),
-      GpsStatus.unknown => (const Color(0xFF717C96), 'GPS'),
+        (_redAccent, 'GEEN GPS'),
+      GpsStatus.unknown => (_mutedAccent, 'GPS'),
     };
     return _statusChip(color, label, Icons.satellite_alt);
   }
 
   Widget _buildCrewPill(LiveRaceProvider provider) {
-    final active = provider.currentTeamData?.activeRowers ?? 0;
+    if (provider.isCrewSyncStale && provider.wsConnectionState == WsConnectionState.connected) {
+      return _statusChip(_amberAccent, 'Sync oud', Icons.groups);
+    }
+    final active = provider.isCrewSyncStale ? 0 : (provider.currentTeamData?.activeRowers ?? 0);
     final (Color color, String label) = switch (provider.wsConnectionState) {
-      WsConnectionState.connected => (const Color(0xFF27AE60), 'Crew $active'),
-      WsConnectionState.simulated => (const Color(0xFFF2994A), 'Crew $active'),
+      WsConnectionState.connected => (_greenAccent, 'Crew $active'),
+      WsConnectionState.simulated => (_amberAccent, 'Crew $active'),
       WsConnectionState.connecting || WsConnectionState.reconnecting =>
-        (const Color(0xFFF2C94C), 'Sync...'),
-      WsConnectionState.disconnected => (const Color(0xFF717C96), 'Offline'),
+        (_amberAccent, 'Sync...'),
+      WsConnectionState.disconnected => (_mutedAccent, 'Offline'),
     };
     return _statusChip(color, label, Icons.groups);
   }
 
   Widget _statusChip(Color color, String label, IconData icon) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
+        color: _daylightMode ? Colors.white : color.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.6)),
+        border: Border.all(color: _daylightMode ? color : color.withValues(alpha: 0.7)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: color, size: 12),
-          const SizedBox(width: 4),
+          Icon(icon, color: color, size: 11),
+          const SizedBox(width: 3),
           Text(
             label,
-            style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
+            style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w800),
           ),
         ],
       ),
@@ -401,7 +500,6 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         child: Row(
           children: [
-            // Left 58%: Timer + Speed + Lead/Lag + SPM
             Expanded(
               flex: 6,
               child: Column(
@@ -413,6 +511,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                       children: [
                         Expanded(
                           child: _buildSpeedCard(
+                            provider: provider,
                             speedVal: speedVal,
                             paceVal: paceVal,
                             cardBg: cardBg,
@@ -449,7 +548,6 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            // Right 42%: Visual Boat Seat Sync Matrix
             Expanded(
               flex: 4,
               child: _buildBoatSyncMatrixCard(
@@ -479,6 +577,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
               children: [
                 Expanded(
                   child: _buildSpeedCard(
+                    provider: provider,
                     speedVal: speedVal,
                     paceVal: paceVal,
                     cardBg: cardBg,
@@ -544,15 +643,13 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textSecondary,
   }) {
     final isWaiting = provider.raceState == RaceState.waiting;
+    final stripAccent = isWaiting ? _amberAccent : _greenAccent;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isWaiting ? const Color(0xFFF2994A) : const Color(0xFF27AE60),
-          width: 2,
-        ),
+        border: Border.all(color: stripAccent, width: 2),
       ),
       child: Row(
         children: [
@@ -587,7 +684,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
               Text(
                 provider.targetLabel,
                 style: TextStyle(
-                  color: isWaiting ? const Color(0xFFF2994A) : const Color(0xFF27AE60),
+                  color: stripAccent,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.8,
@@ -610,6 +707,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
   }
 
   Widget _buildSpeedCard({
+    required LiveRaceProvider provider,
     required String speedVal,
     required String paceVal,
     required Color cardBg,
@@ -617,19 +715,24 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textPrimary,
     required Color textSecondary,
   }) {
+    final stale = provider.isGpsStale;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: cardBorder, width: 2),
+        border: Border.all(color: stale ? _amberAccent : cardBorder, width: 2),
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
-            'SNELHEID',
-            style: TextStyle(color: textSecondary, fontSize: 13, fontWeight: FontWeight.bold),
+            stale ? 'SNELHEID (OUD)' : 'SNELHEID',
+            style: TextStyle(
+              color: stale ? _amberAccent : textSecondary,
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+            ),
           ),
           Expanded(
             child: Center(
@@ -642,7 +745,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                     Text(
                       speedVal,
                       style: TextStyle(
-                        color: textPrimary,
+                        color: stale ? textSecondary : textPrimary,
                         fontSize: 82,
                         fontWeight: FontWeight.w900,
                         height: 1.0,
@@ -665,13 +768,14 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
-              color: const Color(0xFF27AE60).withValues(alpha: 0.14),
+              color: _daylightMode ? Colors.white : _greenAccent.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(8),
+              border: _daylightMode ? Border.all(color: _greenAccent, width: 1.4) : null,
             ),
             child: Text(
               '$paceVal /500m',
-              style: const TextStyle(
-                color: Color(0xFF27AE60),
+              style: TextStyle(
+                color: _greenAccent,
                 fontSize: 14,
                 fontWeight: FontWeight.w800,
               ),
@@ -690,14 +794,21 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textSecondary,
   }) {
     final bool hasValue = leadLag != null;
-    final bool isAhead = hasValue && leadLag <= 0;
-    final String value = !hasValue ? '--' : (isAhead ? '-${leadLag.abs()}' : '+$leadLag');
-    final Color accent = !hasValue
-        ? cardBorder
-        : (isAhead ? const Color(0xFF27AE60) : const Color(0xFFD0021B));
+    final bool isOnPace = hasValue && leadLag == 0;
+    final bool isAhead = hasValue && leadLag < 0;
+
+    // Consistent stopwatch sign convention matching RaceSummaryOverlay:
+    // Faster / Ahead -> "VOORSPRONG" + "-4 sec" (green); On pace -> "OP SCHEMA" + "0 sec";
+    // Slower / Behind -> "ACHTERSTAND" + "+4 sec" (red).
     final String heading = !hasValue
         ? 'DOELTIJD'
-        : (isAhead ? 'VOORSPRONG' : 'ACHTERSTAND');
+        : (isOnPace ? 'OP SCHEMA' : (isAhead ? 'VOORSPRONG' : 'ACHTERSTAND'));
+    final String value = !hasValue
+        ? '--'
+        : (isOnPace ? '0' : (isAhead ? '-${leadLag.abs()}' : '+$leadLag'));
+    final Color accent = !hasValue
+        ? cardBorder
+        : (leadLag <= 0 ? _greenAccent : _redAccent);
 
     return InkWell(
       onTap: provider.cycleBenchmarkTarget,
@@ -781,7 +892,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textPrimary,
     required Color textSecondary,
   }) {
-    final activeRowers = provider.currentTeamData?.activeRowers ?? 0;
+    final activeRowers = provider.isCrewSyncStale ? 0 : (provider.currentTeamData?.activeRowers ?? 0);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -830,16 +941,18 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
           ),
           if (activeRowers > 0)
             Text(
-              'Slag · $activeRowers actief',
-              style: TextStyle(color: textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+              '${provider.referenceRateLabel} · $activeRowers actief',
+              style: TextStyle(color: textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+              overflow: TextOverflow.ellipsis,
             ),
         ],
       ),
     );
   }
 
-  /// Glanceable 2-column paired Boat Layout (Bakboord left / Stuurboord right, stern B8/B7
-  /// down to bow B2/B1) so ALL 8 seats are visible simultaneously without scrolling.
+  /// Steer's forward-looking boat layout: BOEG (bow) at top, SLAG / STUUR at bottom.
+  /// Looking forward from the stern, Bakboord (Port / Red) is LEFT and Stuurboord (Starboard / Green)
+  /// is RIGHT. Honors each rower's actual reported `side` and supports up to 12 seats.
   Widget _buildBoatSyncMatrixCard({
     required LiveRaceProvider provider,
     required Color cardBg,
@@ -847,20 +960,23 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textPrimary,
     required Color textSecondary,
   }) {
-    final precisions = provider.currentTeamData?.seatPrecisions;
+    final stale = provider.isCrewSyncStale;
+    final precisions = stale ? null : provider.currentTeamData?.seatPrecisions;
     final sync = provider.crewSyncScore;
+    final conflicts = provider.seatConflicts;
     final syncColor = sync == null
         ? textSecondary
-        : (sync >= 85
-            ? const Color(0xFF27AE60)
-            : (sync >= 70 ? const Color(0xFFF2994A) : const Color(0xFFD0021B)));
+        : (sync >= 85 ? _greenAccent : (sync >= 70 ? _amberAccent : _redAccent));
 
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: cardBorder, width: 2),
+        border: Border.all(
+          color: stale ? _amberAccent : (conflicts.isNotEmpty ? _amberAccent : cardBorder),
+          width: 2,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -872,26 +988,58 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                 'CREW SYNC',
                 style: TextStyle(color: textSecondary, fontSize: 12, fontWeight: FontWeight.bold),
               ),
-              if (sync != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: syncColor.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '$sync%',
-                    style: TextStyle(
-                      color: syncColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w900,
-                    ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: syncColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  stale ? 'KWIJT' : (sync != null ? '$sync%' : '--'),
+                  style: TextStyle(
+                    color: stale ? _amberAccent : syncColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
+              ),
             ],
           ),
-          const SizedBox(height: 6),
-          if (precisions == null || precisions.isEmpty)
+          if (conflicts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                'Dubbele bank: ${conflicts.map((s) => "B$s").join(", ")}',
+                style: TextStyle(color: _amberAccent, fontSize: 10, fontWeight: FontWeight.w800),
+              ),
+            ),
+          const SizedBox(height: 5),
+          if (stale && !provider.isSoloMode)
+            Expanded(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.wifi_off, color: _amberAccent, size: 26),
+                    const SizedBox(height: 4),
+                    Text(
+                      'SYNC KWIJT',
+                      style: TextStyle(
+                        color: _amberAccent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    Text(
+                      'Geen verse crew-data (> 4s)',
+                      style: TextStyle(color: textSecondary, fontSize: 11),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (precisions == null || precisions.isEmpty)
             Expanded(
               child: Center(
                 child: Column(
@@ -932,13 +1080,40 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     required Color textPrimary,
     required Color textSecondary,
   }) {
-    final bySeat = <int, SeatPrecision>{for (final p in precisions) p.seat: p};
     final maxSeat = precisions.map((p) => p.seat).fold<int>(boatCapacity, (a, b) => a > b ? a : b);
-    final rowCount = (maxSeat / 2).ceil().clamp(1, 4);
+    final rowCount = (maxSeat / 2).ceil().clamp(1, 6);
+
+    // Map each reported rower into the row corresponding to their bank pair (bow=row 0 -> stern=last)
+    // AND their actual chosen side (`port` -> left BB column, `starboard` -> right SB column).
+    // If two rowers in the same bank pair accidentally pick the same side, place the second in
+    // the open opposite slot so neither rower is hidden or overwritten!
+    final portByRow = <int, SeatPrecision>{};
+    final starboardByRow = <int, SeatPrecision>{};
+    final usedSeats = <int>{for (final p in precisions) p.seat};
+    for (final p in precisions) {
+      final rowIdx = ((p.seat - 1) ~/ 2).clamp(0, rowCount - 1);
+      final normalizedSide = (p.side ?? '').toLowerCase();
+      final isPort = normalizedSide == 'port' ||
+          normalizedSide == 'bakboord' ||
+          (normalizedSide.isEmpty && p.seat.isEven);
+      if (isPort) {
+        if (!portByRow.containsKey(rowIdx)) {
+          portByRow[rowIdx] = p;
+        } else if (!starboardByRow.containsKey(rowIdx)) {
+          starboardByRow[rowIdx] = p;
+        }
+      } else {
+        if (!starboardByRow.containsKey(rowIdx)) {
+          starboardByRow[rowIdx] = p;
+        } else if (!portByRow.containsKey(rowIdx)) {
+          portByRow[rowIdx] = p;
+        }
+      }
+    }
 
     return Column(
       children: [
-        // Column headers: Bakboord (Red) | Stuurboord (Green)
+        // Bow-forward header: BB (Left) | BOEG | SB (Right)
         Padding(
           padding: const EdgeInsets.only(bottom: 4),
           child: Row(
@@ -950,7 +1125,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                     Container(
                       width: 7,
                       height: 7,
-                      decoration: const BoxDecoration(color: Color(0xFFD0021B), shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: _redAccent, shape: BoxShape.circle),
                     ),
                     const SizedBox(width: 4),
                     Text(
@@ -960,7 +1135,17 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.arrow_upward_rounded, size: 11, color: textSecondary),
+                  const SizedBox(width: 2),
+                  Text(
+                    'BOEG',
+                    style: TextStyle(color: textSecondary, fontSize: 9, fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
               Expanded(
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -968,7 +1153,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                     Container(
                       width: 7,
                       height: 7,
-                      decoration: const BoxDecoration(color: Color(0xFF27AE60), shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: _greenAccent, shape: BoxShape.circle),
                     ),
                     const SizedBox(width: 4),
                     Text(
@@ -981,19 +1166,25 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
             ],
           ),
         ),
-        // Paired rows stern-to-bow: (8,7), (6,5), (4,3), (2,1)
+        // Bow (row 0: B2/B1) down to Stern/Slag (last row: B8/B7, matching Steer's forward view!)
         ...List.generate(rowCount, (r) {
-          final leftSeat = (rowCount - r) * 2; // 8, 6, 4, 2 (even = Bakboord default)
-          final rightSeat = leftSeat - 1; // 7, 5, 3, 1 (odd = Stuurboord default)
+          final defaultPortSeat = (r + 1) * 2;
+          final defaultStarboardSeat = defaultPortSeat - 1;
+          final leftPrecision = portByRow[r];
+          final rightPrecision = starboardByRow[r];
+          final emptyLeftSeat =
+              usedSeats.contains(defaultPortSeat) ? defaultStarboardSeat : defaultPortSeat;
+          final emptyRightSeat =
+              usedSeats.contains(defaultStarboardSeat) ? defaultPortSeat : defaultStarboardSeat;
           return Expanded(
             child: Padding(
-              padding: EdgeInsets.only(bottom: r < rowCount - 1 ? 5 : 0),
+              padding: EdgeInsets.only(bottom: r < rowCount - 1 ? 4 : 0),
               child: Row(
                 children: [
                   Expanded(
                     child: _seatCell(
-                      seatNum: leftSeat,
-                      precision: bySeat[leftSeat],
+                      seatNum: leftPrecision?.seat ?? emptyLeftSeat,
+                      precision: leftPrecision,
                       textPrimary: textPrimary,
                       textSecondary: textSecondary,
                     ),
@@ -1001,8 +1192,8 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: _seatCell(
-                      seatNum: rightSeat,
-                      precision: bySeat[rightSeat],
+                      seatNum: rightPrecision?.seat ?? emptyRightSeat,
+                      precision: rightPrecision,
                       textPrimary: textPrimary,
                       textSecondary: textSecondary,
                     ),
@@ -1024,22 +1215,28 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
   }) {
     if (precision == null) {
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
-          color: textSecondary.withValues(alpha: 0.06),
+          color: _daylightMode ? Colors.white : textSecondary.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: textSecondary.withValues(alpha: 0.2)),
+          border: Border.all(
+            color: _daylightMode ? const Color(0xFF94A3B8) : textSecondary.withValues(alpha: 0.35),
+          ),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
               'B$seatNum',
-              style: TextStyle(color: textSecondary.withValues(alpha: 0.6), fontSize: 11, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                color: textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             Text(
               '--',
-              style: TextStyle(color: textSecondary.withValues(alpha: 0.5), fontSize: 11),
+              style: TextStyle(color: textSecondary, fontSize: 11),
             ),
           ],
         ),
@@ -1047,26 +1244,33 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     }
 
     final isStrokeSeat = precision.role == 'stroke';
-    final absMs = precision.offsetMs.abs();
-    final statusColor = isStrokeSeat
-        ? const Color(0xFF60A5FA)
-        : (absMs <= 80
-            ? const Color(0xFF27AE60)
-            : (absMs <= 160 ? const Color(0xFFF2994A) : const Color(0xFFD0021B)));
-    final offsetLabel = isStrokeSeat
-        ? 'SLAG'
-        : (absMs <= 50
-            ? 'OK'
-            : (precision.offsetMs < 0
-                ? '-${(absMs / 1000).toStringAsFixed(2)}'
-                : '+${(absMs / 1000).toStringAsFixed(2)}'));
+    final double? offsetMs = precision.offsetMs;
+    final Color statusColor;
+    final String offsetLabel;
+    if (isStrokeSeat) {
+      statusColor = _blueAccent;
+      offsetLabel = 'SLAG';
+    } else if (offsetMs == null) {
+      statusColor = _mutedAccent;
+      offsetLabel = precision.spm != null && precision.spm! > 0
+          ? '${precision.spm!.round()}'
+          : '--';
+    } else {
+      final absMs = offsetMs.abs();
+      statusColor = absMs <= 80 ? _greenAccent : (absMs <= 160 ? _amberAccent : _redAccent);
+      offsetLabel = absMs <= 50
+          ? 'OK'
+          : (offsetMs < 0
+              ? '-${(absMs / 1000).toStringAsFixed(2)}'
+              : '+${(absMs / 1000).toStringAsFixed(2)}');
+    }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: statusColor.withValues(alpha: 0.14),
+        color: _daylightMode ? Colors.white : statusColor.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: statusColor.withValues(alpha: 0.55)),
+        border: Border.all(color: _daylightMode ? statusColor : statusColor.withValues(alpha: 0.7), width: _daylightMode ? 1.5 : 1.0),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1096,15 +1300,20 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
         Text(
           label,
           style: const TextStyle(
-            color: Color(0xFFB8C2CC),
-            fontSize: 9,
-            fontWeight: FontWeight.bold,
+            color: Color(0xFFCBD5E1),
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
           ),
         ),
         const SizedBox(height: 2),
         Text(
           value,
-          style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: color,
+            fontSize: 17,
+            fontWeight: FontWeight.w900,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ],
     );
@@ -1112,7 +1321,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
 
   Widget _buildProgressBar(LiveRaceProvider provider, Color textSecondary) {
     final isWaiting = provider.raceState == RaceState.waiting;
-    final barColor = isWaiting ? const Color(0xFFF2994A) : const Color(0xFF27AE60);
+    final barColor = isWaiting ? _amberAccent : _greenAccent;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -1130,7 +1339,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                   height: 8,
                   width: trackWidth,
                   decoration: BoxDecoration(
-                    color: _daylightMode ? const Color(0xFFD9DADB) : const Color(0xFF232832),
+                    color: _daylightMode ? const Color(0xFFCBD5E1) : const Color(0xFF232832),
                     borderRadius: BorderRadius.circular(4),
                   ),
                 ),
@@ -1164,6 +1373,28 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
   }
 
   Widget _buildActionButtons(BuildContext context, LiveRaceProvider provider) {
+    if (provider.isCoachOnly) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        child: SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: widget.onStop,
+            icon: const Icon(Icons.close, color: Colors.white),
+            label: const Text(
+              'COACH-WEERGAVE SLUITEN',
+              style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E3A8A),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+          ),
+        ),
+      );
+    }
+
     final isWaiting = provider.raceState == RaceState.waiting;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
@@ -1177,6 +1408,7 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                 if (isWaiting) {
                   provider.manualStartRace();
                 } else {
+                  provider.captureManualFinishTimestamp();
                   _confirmFinish(context, provider);
                 }
               },
@@ -1188,13 +1420,20 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
                 isWaiting ? 'START NU' : 'FINISH NU',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
               style: ElevatedButton.styleFrom(
-                backgroundColor: isWaiting ? const Color(0xFF27AE60) : const Color(0xFF021C4B),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                // High-contrast emerald/blue with crisp border so FINISH NU stands out clearly on black
+                backgroundColor: isWaiting ? const Color(0xFF047857) : const Color(0xFF1D4ED8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                    color: isWaiting ? const Color(0xFF34D399) : const Color(0xFF93C5FD),
+                    width: 1.5,
+                  ),
+                ),
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),
             ),
@@ -1202,15 +1441,20 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
           const SizedBox(width: 10),
           Expanded(
             flex: 1,
-            child: ElevatedButton.icon(
+            child: OutlinedButton.icon(
               onPressed: () => _confirmStop(context, provider),
-              icon: const Icon(Icons.stop, color: Colors.white),
-              label: const Text(
+              icon: Icon(Icons.stop, color: _redAccent),
+              label: Text(
                 'STOP',
-                style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  color: _redAccent,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD0021B),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: _daylightMode ? Colors.white : _redAccent.withValues(alpha: 0.14),
+                side: BorderSide(color: _redAccent, width: 1.8),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),
@@ -1221,31 +1465,38 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
     );
   }
 
-  void _confirmFinish(BuildContext context, LiveRaceProvider provider) {
-    showDialog<void>(
+  Future<void> _confirmFinish(BuildContext context, LiveRaceProvider provider) async {
+    final frozenTime = provider.formattedElapsedTimeTenths;
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1E26),
         title: const Text('Run Finishen?', style: TextStyle(color: Colors.white)),
         content: Text(
-          'Huidige tijd: ${provider.formattedElapsedTimeTenths}. Wil je de run nu afronden en opslaan?',
-          style: const TextStyle(color: Colors.white70),
+          'Vastgelegde tijd op klikmoment: $frozenTime.\nHandmatig finishen wordt opgeslagen als trainingstijd (telt niet voor PR/ranglijst).',
+          style: const TextStyle(color: Color(0xFFCBD5E1)),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Doorroeien', style: TextStyle(color: Color(0xFFB8C2CC))),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Doorroeien', style: TextStyle(color: Color(0xFFCBD5E1))),
           ),
           TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              provider.manualFinishRace();
-            },
-            child: const Text('Ja, finish', style: TextStyle(color: Color(0xFF27AE60))),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Ja, finish',
+              style: TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
     );
+    if (confirmed == true) {
+      provider.manualFinishRace();
+    } else {
+      // Clears frozen timestamp even when dismissed by tapping outside or back button!
+      provider.clearCapturedManualFinishTimestamp();
+    }
   }
 
   void _confirmStop(BuildContext context, LiveRaceProvider provider) {
@@ -1254,32 +1505,56 @@ class _LiveRaceScreenState extends State<LiveRaceScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A1E26),
-        title: const Text('Sessie Stoppen', style: TextStyle(color: Colors.white)),
+        title: Text(
+          isRacing ? 'Race Pauzeren / Stoppen' : 'Sessie Stoppen',
+          style: const TextStyle(color: Colors.white),
+        ),
         content: Text(
           isRacing
-              ? 'De race loopt nog. Wil je eerst finishen & opslaan, of direct afbreken?'
+              ? 'Kies "Valse start / Reset" om zonder opslaan terug naar WACHT te gaan (ook op roeiertelefoons), of "Afbreken" om het scherm te sluiten.'
               : 'Weet je zeker dat je dit stuurscherm wilt sluiten?',
-          style: const TextStyle(color: Colors.white70),
+          style: const TextStyle(color: Color(0xFFCBD5E1)),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Annuleren', style: TextStyle(color: Color(0xFFB8C2CC))),
+            child: const Text('Annuleren', style: TextStyle(color: Color(0xFFCBD5E1))),
           ),
-          if (isRacing)
+          if (isRacing && provider.isCanonicalRecorder)
             TextButton(
               onPressed: () {
                 Navigator.pop(ctx);
+                provider.cancelFalseStart();
+              },
+              child: const Text(
+                'Valse start / Reset',
+                style: TextStyle(color: Color(0xFFFBBF24), fontWeight: FontWeight.bold),
+              ),
+            ),
+          if (isRacing && provider.isCanonicalRecorder)
+            TextButton(
+              onPressed: () {
+                provider.captureManualFinishTimestamp();
+                Navigator.pop(ctx);
                 provider.manualFinishRace();
               },
-              child: const Text('Finish & Opslaan', style: TextStyle(color: Color(0xFF27AE60))),
+              child: const Text(
+                'Finish & Opslaan',
+                style: TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold),
+              ),
             ),
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
+              if (isRacing && provider.isCanonicalRecorder) {
+                provider.cancelFalseStart();
+              }
               widget.onStop();
             },
-            child: const Text('Afbreken', style: TextStyle(color: Color(0xFFD0021B))),
+            child: const Text(
+              'Afbreken',
+              style: TextStyle(color: Color(0xFFF87171), fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
