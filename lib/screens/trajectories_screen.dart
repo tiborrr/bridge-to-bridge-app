@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../models/trajectory.dart';
 import '../repositories/trajectory_repository.dart';
 import '../utils/result.dart';
 import '../widgets/app_drawer.dart';
-import 'package:go_router/go_router.dart';
+import '../widgets/trajectory_map_preview.dart';
 
 class TrajectoriesScreen extends StatefulWidget {
   const TrajectoriesScreen({super.key});
@@ -31,7 +32,7 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
       _isLoading = true;
       _error = null;
     });
-    
+
     final result = await _trajectoryRepository.getTrajectories();
     if (mounted) {
       setState(() {
@@ -50,14 +51,10 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
     final index = _trajectories.indexOf(trajectory);
     if (index == -1) return;
 
-    // 1. Optimistic UI update
-    setState(() {
-      _trajectories.removeAt(index);
-    });
+    setState(() => _trajectories.removeAt(index));
 
-    // 2. Perform API Call on the background
     final result = await _trajectoryRepository.deleteTrajectory(trajectory.id);
-    
+
     if (mounted) {
       switch (result) {
         case Success():
@@ -65,10 +62,7 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
             const SnackBar(content: Text('Traject verwijderd')),
           );
         case Failure(exception: final e):
-          // 3. Revert on failure
-          setState(() {
-            _trajectories.insert(index, trajectory);
-          });
+          setState(() => _trajectories.insert(index, trajectory));
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Fout bij verwijderen, wijziging ongedaan gemaakt: $e')),
           );
@@ -116,33 +110,52 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
         ],
       ),
       endDrawer: const AppDrawer(),
-      body: _isLoading 
+      body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(child: Text('Fout bij ophalen trajecten: $_error'))
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('Fout bij ophalen trajecten: $_error', textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton.icon(
+                          onPressed: _loadTrajectories,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Opnieuw proberen'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
               : _trajectories.isEmpty
                   ? const Center(child: Text('Geen trajecten gevonden.'))
-                  : ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 24.0),
-                      itemCount: _trajectories.length + 1,
-                      itemBuilder: (context, index) {
-                        if (index == 0) {
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 24.0),
-                            child: Text(
-                              "Trajecten Beheren",
-                              style: textTheme.headlineLarge?.copyWith(
-                                color: const Color(0xFF1D3261),
-                                fontSize: 24,
+                  : RefreshIndicator(
+                      onRefresh: _loadTrajectories,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 88),
+                        itemCount: _trajectories.length + 1,
+                        itemBuilder: (context, index) {
+                          if (index == 0) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 18.0),
+                              child: Text(
+                                'Trajecten Beheren',
+                                style: textTheme.headlineLarge?.copyWith(
+                                  color: const Color(0xFF1D3261),
+                                  fontSize: 24,
+                                ),
                               ),
-                            ),
-                          );
-                        }
-                        final trajectory = _trajectories[index - 1];
-                        return _buildTrajectoryCard(trajectory, textTheme);
-                      },
+                            );
+                          }
+                          final trajectory = _trajectories[index - 1];
+                          return _buildTrajectoryCard(trajectory, textTheme);
+                        },
+                      ),
                     ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
         backgroundColor: const Color(0xFF1D3261),
         onPressed: () async {
           final result = await context.push('/trajectories/new');
@@ -150,7 +163,8 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
             _loadTrajectories();
           }
         },
-        child: const Icon(Icons.add, color: Colors.white),
+        icon: const Icon(Icons.add, color: Colors.white),
+        label: const Text('Nieuw Traject', style: TextStyle(color: Colors.white)),
       ),
     );
   }
@@ -161,7 +175,7 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
       margin: const EdgeInsets.only(bottom: 16.0),
       shape: RoundedRectangleBorder(
         side: const BorderSide(color: Color(0xFFD9DADB)),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: InkWell(
         onTap: () async {
@@ -170,63 +184,97 @@ class _TrajectoriesScreenState extends State<TrajectoriesScreen> {
             _loadTrajectories();
           }
         },
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.all(16.0),
+          padding: const EdgeInsets.all(14.0),
           child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    trajectory.name,
-                    style: textTheme.titleMedium?.copyWith(
-                      color: const Color(0xFF1D3261),
-                      fontWeight: FontWeight.bold,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TrajectoryMapPreview(
+                key: ValueKey('traj_card_${trajectory.id}'),
+                trajectory: trajectory,
+                height: 110,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      trajectory.name,
+                      style: textTheme.titleMedium?.copyWith(
+                        color: const Color(0xFF1D3261),
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                  onPressed: () async {
-                    final confirm = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Verwijderen'),
-                        content: Text('Weet je zeker dat je ${trajectory.name} wilt verwijderen?'),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.of(ctx).pop(false),
-                            child: const Text('Annuleren'),
-                          ),
-                          TextButton(
-                            onPressed: () => Navigator.of(ctx).pop(true),
-                            child: const Text('Verwijderen', style: TextStyle(color: Colors.red)),
-                          ),
-                        ],
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1D3261).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      trajectory.formattedDistance,
+                      style: const TextStyle(
+                        color: Color(0xFF1D3261),
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
                       ),
-                    );
-                    if (confirm == true) {
-                      _deleteTrajectory(trajectory);
-                    }
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Start: ${trajectory.startBridgeName}',
-              style: textTheme.bodyMedium?.copyWith(color: const Color(0xFF717C96)),
-            ),
-            Text(
-              'Finish: ${trajectory.finishBridgeName}',
-              style: textTheme.bodyMedium?.copyWith(color: const Color(0xFF717C96)),
-            ),
-          ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, color: Color(0xFFD0021B)),
+                    onPressed: () async {
+                      final confirm = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Verwijderen'),
+                          content: Text('Weet je zeker dat je ${trajectory.name} wilt verwijderen?'),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('Annuleren'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              child: const Text(
+                                'Verwijderen',
+                                style: TextStyle(color: Color(0xFFD0021B)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirm == true) {
+                        _deleteTrajectory(trajectory);
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text(
+                    trajectory.startBridgeName,
+                    style: textTheme.bodyMedium?.copyWith(color: const Color(0xFF5C5F60), fontSize: 13),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6),
+                    child: Icon(Icons.arrow_forward, size: 14, color: Color(0xFF5C5F60)),
+                  ),
+                  Flexible(
+                    child: Text(
+                      trajectory.finishBridgeName,
+                      style: textTheme.bodyMedium?.copyWith(color: const Color(0xFF5C5F60), fontSize: 13),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }

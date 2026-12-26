@@ -26,13 +26,47 @@ class AppTheme {
         primary: primary,
         primaryContainer: primaryContainer,
         secondary: secondary,
-        secondaryContainer: secondaryContainer,
+        secondaryContainer: Color(0xFFE4EAF4),
+        onSecondaryContainer: primary,
         surface: surface,
         error: error,
         onPrimary: onPrimary,
         onSecondary: onSecondary,
         onSurface: onSurface,
         onError: onError,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: Colors.white,
+        indicatorColor: const Color(0xFFE4EAF4),
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return const IconThemeData(color: primary, size: 24);
+          }
+          return const IconThemeData(color: secondary, size: 24);
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) {
+          return GoogleFonts.inter(
+            fontSize: 12,
+            fontWeight: states.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+            color: states.contains(WidgetState.selected) ? primary : secondary,
+          );
+        }),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: Colors.white,
+        selectedColor: primary,
+        checkmarkColor: Colors.white,
+        side: const BorderSide(color: silverMist),
+        labelStyle: GoogleFonts.inter(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: primary,
+        ),
+        secondaryLabelStyle: GoogleFonts.inter(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
+        ),
       ),
       scaffoldBackgroundColor: background,
       textTheme: _interTextTheme().copyWith(

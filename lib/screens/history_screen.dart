@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../models/rowing_models.dart';
 import '../repositories/telemetry_repository.dart';
-import '../utils/result.dart';
-import '../widgets/app_drawer.dart';
 import '../services/data_recording_service.dart';
 import '../utils/csv_exporter.dart';
+import '../utils/result.dart';
+import '../widgets/app_drawer.dart';
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
@@ -16,13 +17,321 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   late final TelemetryRepository _telemetryRepository;
-  Future<Result<List<HistorySession>, Exception>>? _historyFuture;
+  List<HistorySession> _sessions = [];
+  bool _isLoading = true;
+  String? _error;
+
+  String? _selectedTrajectoryFilter;
+  String? _selectedTeamFilter;
+  int _pendingUploadsCount = 0;
+  final Set<String> _expandedIds = {};
+  final List<HistorySession> _selectedForCompare = [];
+  bool _compareMode = false;
 
   @override
   void initState() {
     super.initState();
     _telemetryRepository = context.read<TelemetryRepository>();
-    _historyFuture = _telemetryRepository.getHistory();
+    try {
+      _telemetryRepository.dataVersion.addListener(_onDataVersionChanged);
+    } catch (_) {}
+    _loadHistory();
+  }
+
+  @override
+  void dispose() {
+    try {
+      _telemetryRepository.dataVersion.removeListener(_onDataVersionChanged);
+    } catch (_) {}
+    super.dispose();
+  }
+
+  void _onDataVersionChanged() {
+    if (mounted) _loadHistory();
+  }
+
+  Future<void> _loadHistory() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+
+    int pendingCount = 0;
+    try {
+      final pending = await _telemetryRepository.loadPendingUploads();
+      pendingCount = pending.length;
+    } catch (_) {}
+
+    final result = await _telemetryRepository.getHistory();
+    if (!mounted) return;
+
+    setState(() {
+      _isLoading = false;
+      _pendingUploadsCount = pendingCount;
+      switch (result) {
+        case Success(value: final data):
+          _sessions = data;
+        case Failure(exception: final e):
+          _error = 'Kon historie niet laden: $e';
+      }
+    });
+  }
+
+  Future<void> _flushPendingUploads() async {
+    final synced = await _telemetryRepository.flushPendingUploads();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          synced > 0
+              ? '$synced offline run(s) gesynchroniseerd!'
+              : 'Synchroniseren nog niet gelukt — controleer verbinding.',
+        ),
+      ),
+    );
+    await _loadHistory();
+  }
+
+  List<String> get _availableTrajectories {
+    final names = _sessions.map((s) => s.segmentName).toSet().toList();
+    names.sort();
+    return names;
+  }
+
+  List<String> get _availableTeams {
+    final names = _sessions
+        .map((s) => s.teamName)
+        .where((n) => n != null && n.isNotEmpty)
+        .cast<String>()
+        .toSet()
+        .toList();
+    names.sort();
+    return names;
+  }
+
+  List<HistorySession> get _filteredSessions {
+    return _sessions.where((s) {
+      if (_selectedTrajectoryFilter != null && s.segmentName != _selectedTrajectoryFilter) {
+        return false;
+      }
+      if (_selectedTeamFilter != null && s.teamName != _selectedTeamFilter) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<void> _editSessionNotes(HistorySession session) async {
+    final windCtrl = TextEditingController(text: session.windConditions ?? '');
+    final weatherCtrl = TextEditingController(text: session.weatherConditions ?? '');
+    final notesCtrl = TextEditingController(text: session.notes ?? '');
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Wind & Notitie bewerken'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: windCtrl,
+                decoration: const InputDecoration(labelText: 'Wind (bijv. ZW 3 Bft)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: weatherCtrl,
+                decoration: const InputDecoration(labelText: 'Weer (bijv. Half bewolkt)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: notesCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Coaching notitie'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuleren')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Opslaan'),
+          ),
+        ],
+      ),
+    );
+
+    if (saved != true || !mounted) return;
+    final res = await _telemetryRepository.updateHistorySession(
+      session.id,
+      windConditions: windCtrl.text.trim(),
+      weatherConditions: weatherCtrl.text.trim(),
+      notes: notesCtrl.text.trim(),
+    );
+    if (!mounted) return;
+    switch (res) {
+      case Success():
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Run bijgewerkt')),
+        );
+      case Failure(exception: final e):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Bijwerken mislukt: $e')),
+        );
+    }
+  }
+
+  Future<void> _deleteSession(HistorySession session) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Run verwijderen'),
+        content: Text('Weet je zeker dat je de run van ${session.timeStr} (${session.segmentName}) wilt verwijderen?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuleren')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Verwijderen', style: TextStyle(color: Color(0xFFD0021B))),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    final result = await _telemetryRepository.deleteHistorySession(session.id);
+    if (!mounted) return;
+    switch (result) {
+      case Success():
+        setState(() {
+          _sessions.removeWhere((s) => s.id == session.id);
+          _selectedForCompare.removeWhere((s) => s.id == session.id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Run verwijderd')),
+        );
+      case Failure(exception: final e):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Verwijderen mislukt: $e')),
+        );
+    }
+  }
+
+  void _toggleCompareSelection(HistorySession session) {
+    setState(() {
+      if (_selectedForCompare.any((s) => s.id == session.id)) {
+        _selectedForCompare.removeWhere((s) => s.id == session.id);
+      } else {
+        if (_selectedForCompare.length >= 2) {
+          _selectedForCompare.removeAt(0);
+        }
+        _selectedForCompare.add(session);
+      }
+    });
+  }
+
+  void _showCompareDialog() {
+    if (_selectedForCompare.length != 2) return;
+    final a = _selectedForCompare[0];
+    final b = _selectedForCompare[1];
+    final timeDelta = (a.totalTimeSeconds != null && b.totalTimeSeconds != null)
+        ? a.totalTimeSeconds! - b.totalTimeSeconds!
+        : null;
+    final speedDelta = a.averageSpeedKmh - b.averageSpeedKmh;
+    final spmDelta = a.averageStrokeRate - b.averageStrokeRate;
+    final dateFmt = DateFormat('d MMM yyyy');
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Run Vergelijking'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _compareRow('Traject', a.segmentName, b.segmentName),
+              _compareRow('Datum', dateFmt.format(a.date), dateFmt.format(b.date)),
+              _compareRow('Tijd', a.timeStr, b.timeStr, highlight: true),
+              _compareRow(
+                'Snelheid',
+                '${a.averageSpeedKmh.toStringAsFixed(1)} km/u',
+                '${b.averageSpeedKmh.toStringAsFixed(1)} km/u',
+              ),
+              _compareRow('Tempo /500m', a.pacePer500m, b.pacePer500m),
+              _compareRow('Slagtempo', '${a.averageStrokeRate} s/m', '${b.averageStrokeRate} s/m'),
+              if (a.syncScore != null || b.syncScore != null)
+                _compareRow(
+                  'Crew Sync',
+                  a.syncScore != null ? '${a.syncScore}%' : '--',
+                  b.syncScore != null ? '${b.syncScore}%' : '--',
+                ),
+              const Divider(height: 20),
+              if (timeDelta != null)
+                Text(
+                  'Tijdsverschil: ${timeDelta <= 0 ? "-" : "+"}${timeDelta.abs().toStringAsFixed(1)}s (${timeDelta <= 0 ? "Run 1 sneller" : "Run 2 sneller"})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: timeDelta <= 0 ? const Color(0xFF27AE60) : const Color(0xFFD0021B),
+                  ),
+                ),
+              Text(
+                'Snelheidsverschil: ${speedDelta >= 0 ? "+" : ""}${speedDelta.toStringAsFixed(1)} km/u · SPM: ${spmDelta >= 0 ? "+" : ""}$spmDelta s/m',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Sluiten')),
+        ],
+      ),
+    );
+  }
+
+  Widget _compareRow(String label, String valA, String valB, {bool highlight = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 82,
+            child: Text(label, style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60))),
+          ),
+          Expanded(
+            child: Text(
+              valA,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: highlight ? FontWeight.bold : FontWeight.w600,
+                color: const Color(0xFF021C4B),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              valB,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: highlight ? FontWeight.bold : FontWeight.w600,
+                color: const Color(0xFF1D3261),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportSummaryCsv() async {
+    final res = await CsvExporter.exportHistorySummaryToCsv(_filteredSessions);
+    if (!mounted) return;
+    final msg = switch (res) {
+      Success(value: final m) => m,
+      Failure(exception: final e) => e.toString(),
+    };
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   @override
@@ -30,6 +339,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
+    final filtered = _filteredSessions;
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
@@ -39,7 +349,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         elevation: 0,
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1.0),
-          child: Container(color: const Color(0xFFD9DADB), height: 1.0), // silver-mist border
+          child: Container(color: const Color(0xFFD9DADB), height: 1.0),
         ),
         title: Row(
           children: [
@@ -56,238 +366,591 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ],
         ),
         actions: [
-          Builder(
-            builder: (context) => IconButton(
-              icon: const Icon(Icons.file_download, color: Color(0xFF1D3261)),
-              onPressed: () => _showExportDialog(context),
+          IconButton(
+            tooltip: _compareMode ? 'Vergelijken sluiten' : 'Vergelijk 2 runs',
+            icon: Icon(
+              Icons.compare_arrows,
+              color: _compareMode ? const Color(0xFF27AE60) : const Color(0xFF1D3261),
             ),
+            onPressed: () {
+              setState(() {
+                _compareMode = !_compareMode;
+                if (!_compareMode) _selectedForCompare.clear();
+              });
+            },
+          ),
+          IconButton(
+            tooltip: 'Exporteren',
+            icon: const Icon(Icons.file_download, color: Color(0xFF1D3261)),
+            onPressed: () => _showExportSheet(context),
           ),
           Builder(
             builder: (context) => IconButton(
               icon: const Icon(Icons.menu, color: Color(0xFF1D3261)),
               onPressed: () => Scaffold.of(context).openEndDrawer(),
             ),
-          )
+          ),
         ],
       ),
       endDrawer: const AppDrawer(),
-      body: FutureBuilder<Result<List<HistorySession>, Exception>>(
-        future: _historyFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          } else if (snapshot.hasError) {
-            return Center(child: Text('Error: \${snapshot.error}'));
-          } else if (snapshot.hasData) {
-            final result = snapshot.data!;
-            return switch (result) {
-              Success(value: final data) => ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 24.0),
-                  itemCount: data.length + 1, // +1 for the header
-                  itemBuilder: (context, index) {
-                    if (index == 0) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 24.0),
-                        child: Text(
-                          "Vorige Runs",
-                          style: textTheme.headlineLarge?.copyWith(
-                            color: const Color(0xFF1D3261), // oxford-blue
-                            fontSize: 24,
+      floatingActionButton: _compareMode && _selectedForCompare.length == 2
+          ? FloatingActionButton.extended(
+              backgroundColor: const Color(0xFF27AE60),
+              onPressed: _showCompareDialog,
+              icon: const Icon(Icons.compare_arrows, color: Colors.white),
+              label: const Text('Vergelijk', style: TextStyle(color: Colors.white)),
+            )
+          : null,
+      body: _buildBody(textTheme, filtered),
+    );
+  }
+
+  Widget _buildBody(TextTheme textTheme, List<HistorySession> filtered) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, size: 48, color: Color(0xFF717C96)),
+              const SizedBox(height: 12),
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _loadHistory,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Opnieuw proberen'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_sessions.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _loadHistory,
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            if (_pendingUploadsCount > 0) _buildPendingUploadsBanner(),
+            const SizedBox(height: 64),
+            const Icon(Icons.history, size: 56, color: Color(0xFF717C96)),
+            const SizedBox(height: 16),
+            const Text(
+              'Nog geen runs opgeslagen',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF1D3261)),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Start een training of GPX-simulatie om je eerste tijd en telemetrie vast te leggen.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF5C5F60)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final trajectories = _availableTrajectories;
+    final teams = _availableTeams;
+
+    return RefreshIndicator(
+      onRefresh: _loadHistory,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 88),
+        itemCount: filtered.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_pendingUploadsCount > 0) _buildPendingUploadsBanner(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Vorige Runs',
+                      style: textTheme.headlineLarge?.copyWith(
+                        color: const Color(0xFF1D3261),
+                        fontSize: 24,
+                      ),
+                    ),
+                    Text(
+                      '${filtered.length} runs',
+                      style: const TextStyle(color: Color(0xFF5C5F60), fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+                if (_compareMode)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Selecteer 2 runs om te vergelijken (${_selectedForCompare.length}/2 gekozen)',
+                      style: const TextStyle(
+                        color: Color(0xFF27AE60),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                if (trajectories.length > 1) ...[
+                  const SizedBox(height: 12),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: const Text('Alle trajecten'),
+                            selected: _selectedTrajectoryFilter == null,
+                            onSelected: (_) => setState(() => _selectedTrajectoryFilter = null),
                           ),
                         ),
-                      );
-                    }
-                    final session = data[index - 1];
-                    return _buildHistoryCard(session, textTheme);
-                  },
-                ),
-              Failure(exception: final e) => Center(child: Text('Fout bij ophalen historie: $e')),
-            };
+                        ...trajectories.map(
+                          (t) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(t),
+                              selected: _selectedTrajectoryFilter == t,
+                              onSelected: (_) => setState(() => _selectedTrajectoryFilter = t),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (teams.length > 1) ...[
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: const Text('Alle teams'),
+                            selected: _selectedTeamFilter == null,
+                            onSelected: (_) => setState(() => _selectedTeamFilter = null),
+                          ),
+                        ),
+                        ...teams.map(
+                          (teamName) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(teamName),
+                              selected: _selectedTeamFilter == teamName,
+                              onSelected: (_) => setState(() => _selectedTeamFilter = teamName),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+              ],
+            );
           }
-          return const SizedBox.shrink();
+
+          final session = filtered[index - 1];
+          return _buildHistoryCard(session, textTheme);
         },
       ),
     );
   }
 
+  Widget _buildPendingUploadsBanner() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF3E0),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFF2994A)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_upload, color: Color(0xFFD97706), size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '$_pendingUploadsCount offline run(s) wachten op synchronisatie.',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+          TextButton(
+            onPressed: _flushPendingUploads,
+            child: const Text('Sync nu'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHistoryCard(HistorySession session, TextTheme textTheme) {
-    // The history design in Stitch actually shows Boat name + type, and segment name.
-    // Our HistorySession model currently has segmentName, date, timeStr, averageSpeedKmh, averageStrokeRate.
-    // We'll adapt it to fit the Stitch design as close as possible.
-    final bool isUser = true; // Assume all history here is for the user for now
+    final isExpanded = _expandedIds.contains(session.id);
+    final isSelectedCompare = _selectedForCompare.any((s) => s.id == session.id);
+    final dateStr = DateFormat('d MMM yyyy · HH:mm').format(session.date.toLocal());
+    final teamDisplay = (session.teamName != null && session.teamName!.isNotEmpty)
+        ? (session.boatType != null && session.boatType!.isNotEmpty
+            ? '${session.teamName} (${session.boatType})'
+            : session.teamName!)
+        : 'Training';
 
     return Card(
       elevation: 0,
-      margin: const EdgeInsets.only(bottom: 16.0),
+      margin: const EdgeInsets.only(bottom: 14.0),
       shape: RoundedRectangleBorder(
-        side: const BorderSide(color: Color(0xFFD9DADB)), // silver-mist
-        borderRadius: BorderRadius.circular(4), // small radius in history design
+        side: BorderSide(
+          color: isSelectedCompare ? const Color(0xFF27AE60) : const Color(0xFFD9DADB),
+          width: isSelectedCompare ? 2 : 1,
+        ),
+        borderRadius: BorderRadius.circular(10),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0), // p-gutter
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      const Icon(Icons.directions_boat, color: Color(0xFF717C96), size: 18),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          "Tyr (Stokvisvaarder)", // Hardcoded to match design since model lacks it
-                          style: textTheme.labelMedium?.copyWith(
-                            color: const Color(0xFF1A1C1C), // on-surface
-                          ),
-                          overflow: TextOverflow.ellipsis,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () {
+          if (_compareMode) {
+            _toggleCompareSelection(session);
+          } else {
+            setState(() {
+              if (isExpanded) {
+                _expandedIds.remove(session.id);
+              } else {
+                _expandedIds.add(session.id);
+              }
+            });
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header row: Team + Boat Type + PR badge + Expand icon
+              Row(
+                children: [
+                  if (_compareMode)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Icon(
+                        isSelectedCompare ? Icons.check_box : Icons.check_box_outline_blank,
+                        color: isSelectedCompare ? const Color(0xFF27AE60) : const Color(0xFF717C96),
+                        size: 20,
+                      ),
+                    )
+                  else
+                    const Padding(
+                      padding: EdgeInsets.only(right: 6),
+                      child: Icon(Icons.directions_boat, color: Color(0xFF1D3261), size: 18),
+                    ),
+                  Expanded(
+                    child: Text(
+                      teamDisplay,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: const Color(0xFF1A1C1C),
+                        fontWeight: FontWeight.bold,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (session.isPersonalBest)
+                    Container(
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF27AE60).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'PR',
+                        style: TextStyle(
+                          color: Color(0xFF27AE60),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                      if (isUser) ...[
-                        const SizedBox(width: 4),
+                    ),
+                  Icon(
+                    isExpanded ? Icons.expand_less : Icons.expand_more,
+                    color: const Color(0xFF717C96),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${session.segmentName} · $dateStr',
+                style: textTheme.labelSmall?.copyWith(color: const Color(0xFF5C5F60)),
+              ),
+              const SizedBox(height: 14),
+
+              // Primary Stats Row: Time, Speed/Pace, SPM
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    flex: 5,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          "(Jij)",
-                          style: textTheme.labelMedium?.copyWith(
-                            color: const Color(0xFF1D3261), // oxford-blue
-                            fontWeight: FontWeight.bold,
+                          'TOTALE TIJD',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: const Color(0xFF5C5F60),
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            session.timeStr,
+                            style: textTheme.headlineLarge?.copyWith(
+                              color: const Color(0xFF1D3261),
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                       ],
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8.0),
-                        child: Text("|", style: TextStyle(color: Color(0xFFD9DADB))), // silver-mist
-                      ),
-                      Flexible(
-                        child: Text(
-                          session.segmentName, // "Wilh.brug - Spoorbrug"
-                          style: textTheme.labelSmall?.copyWith(
-                            color: const Color(0xFF717C96), // cadet-grey
+                    ),
+                  ),
+                  Expanded(
+                    flex: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'SNELHEID',
+                          style: textTheme.labelSmall?.copyWith(color: const Color(0xFF5C5F60)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${session.averageSpeedKmh.toStringAsFixed(1)} km/u',
+                          style: textTheme.titleMedium?.copyWith(
+                            color: const Color(0xFF1D3261),
+                            fontWeight: FontWeight.bold,
                           ),
-                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                    ],
+                        Text(
+                          '${session.pacePer500m} /500m',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF27AE60), fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const Icon(Icons.expand_more, color: Color(0xFF717C96)), // cadet-grey
-              ],
-            ),
-            const SizedBox(height: 16),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "TOTALE TIJD",
-                        style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF717C96), // cadet-grey
-                          letterSpacing: 1.0,
+                  Expanded(
+                    flex: 3,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          'SLAG',
+                          style: textTheme.labelSmall?.copyWith(color: const Color(0xFF5C5F60)),
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        session.timeStr, // e.g., "04:35"
-                        style: textTheme.displayLarge?.copyWith(
-                          color: const Color(0xFF1D3261), // oxford-blue
+                        const SizedBox(height: 2),
+                        Text(
+                          '${session.averageStrokeRate} s/m',
+                          style: textTheme.titleMedium?.copyWith(
+                            color: const Color(0xFF1D3261),
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "GEMIDDELDE SNELHEID",
-                        style: textTheme.labelSmall?.copyWith(
-                          color: const Color(0xFF717C96), // cadet-grey
-                          letterSpacing: 1.0,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
+                        if (session.syncScore != null)
                           Text(
-                            session.averageSpeedKmh.toStringAsFixed(1),
-                            style: textTheme.headlineMedium?.copyWith(
-                              color: const Color(0xFF1D3261), // oxford-blue
-                            ),
+                            'Sync ${session.syncScore}%',
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF5C5F60)),
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            "km/u",
-                            style: textTheme.bodyMedium?.copyWith(
-                              color: const Color(0xFF717C96), // cadet-grey
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8), // Padding bottom to align with the tall time text
-                    ],
+                      ],
+                    ),
                   ),
+                ],
+              ),
+
+              // Expandable Details Drawer
+              if (isExpanded) ...[
+                const Divider(height: 24, color: Color(0xFFD9DADB)),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (session.windConditions != null && session.windConditions!.isNotEmpty)
+                      _detailChip(Icons.air, session.windConditions!),
+                    if (session.weatherConditions != null && session.weatherConditions!.isNotEmpty)
+                      _detailChip(Icons.wb_cloudy_outlined, session.weatherConditions!),
+                    if (session.syncScore != null)
+                      _detailChip(Icons.groups, 'Crew Sync ${session.syncScore}%'),
+                  ],
+                ),
+                if (session.notes != null && session.notes!.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    session.notes!,
+                    style: const TextStyle(fontSize: 13, color: Color(0xFF374151)),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => _editSessionNotes(session),
+                      icon: const Icon(Icons.edit_note, color: Color(0xFF1D3261), size: 18),
+                      label: const Text(
+                        'Wind / Notitie',
+                        style: TextStyle(color: Color(0xFF1D3261)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: () => _deleteSession(session),
+                      icon: const Icon(Icons.delete_outline, color: Color(0xFFD0021B), size: 18),
+                      label: const Text(
+                        'Verwijderen',
+                        style: TextStyle(color: Color(0xFFD0021B)),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            )
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  void _showExportDialog(BuildContext context) async {
-    final service = context.read<DataRecordingService>();
-    final sessions = await service.listRecordedSessions();
+  Widget _detailChip(IconData icon, String label) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF3F4F6),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: const Color(0xFF1D3261)),
+          const SizedBox(width: 4),
+          Text(label, style: const TextStyle(fontSize: 12, color: Color(0xFF1A1C1C))),
+        ],
+      ),
+    );
+  }
 
+  Future<void> _showExportSheet(BuildContext context) async {
+    final service = context.read<DataRecordingService>();
+    final recorded = await service.listRecordedSessionInfos();
     if (!context.mounted) return;
 
-    if (sessions.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Geen lokale sensordata gevonden om te exporteren.')),
-      );
-      return;
-    }
-
-    showDialog(
+    showModalBottomSheet<void>(
       context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Exporteer Sensordata'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: sessions.length,
-              itemBuilder: (context, index) {
-                final sessionId = sessions[index];
-                // session ID is typically 'session_1234567890'
-                final timestampStr = sessionId.replaceFirst('session_', '');
-                final date = DateTime.fromMillisecondsSinceEpoch(int.tryParse(timestampStr) ?? 0);
-                return ListTile(
-                  leading: const Icon(Icons.insert_chart_outlined),
-                  title: Text('Sessie van ${date.day}-${date.month}-${date.year} ${date.hour}:${date.minute.toString().padLeft(2, '0')}'),
-                  trailing: const Icon(Icons.share),
-                  onTap: () {
-                    Navigator.pop(context);
-                    CsvExporter.exportSessionToCsv(sessionId);
-                  },
-                );
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Annuleren'),
-            ),
-          ],
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Gegevens Exporteren',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF021C4B),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.table_chart, color: Color(0xFF27AE60)),
+                      title: const Text('Historie Overzicht (CSV)'),
+                      subtitle: Text('${_filteredSessions.length} runs exporteren voor analyse'),
+                      trailing: const Icon(Icons.share),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _exportSummaryCsv();
+                      },
+                    ),
+                    const Divider(),
+                    const Text(
+                      'Lokale Sensordata (IMU / GPS)',
+                      style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF5C5F60)),
+                    ),
+                    const SizedBox(height: 6),
+                    if (recorded.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'Geen lokale sensordata opgeslagen op dit apparaat.',
+                          style: TextStyle(color: Color(0xFF717C96), fontSize: 13),
+                        ),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 240),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: recorded.length,
+                          itemBuilder: (context, idx) {
+                            final info = recorded[idx];
+                            final label = DateFormat('d-M-yyyy HH:mm').format(info.recordedAt);
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.insert_chart_outlined),
+                              title: Text('Sessie $label'),
+                              subtitle: Text('${info.chunkCount} chunks · ${info.formattedSize}'),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.share, color: Color(0xFF1D3261)),
+                                    onPressed: () async {
+                                      Navigator.pop(ctx);
+                                      final res = await CsvExporter.exportSessionToCsv(info.sessionId);
+                                      if (!mounted) return;
+                                      final msg = switch (res) {
+                                        Success(value: final m) => m,
+                                        Failure(exception: final e) => e.toString(),
+                                      };
+                                      ScaffoldMessenger.of(this.context)
+                                          .showSnackBar(SnackBar(content: Text(msg)));
+                                    },
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Color(0xFFD0021B)),
+                                    onPressed: () async {
+                                      await service.deleteSession(info.sessionId);
+                                      setSheetState(() => recorded.removeAt(idx));
+                                    },
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );

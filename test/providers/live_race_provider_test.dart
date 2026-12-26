@@ -241,5 +241,117 @@ void main() {
 
       provider.dispose();
     });
+
+    test('computes dynamic lead/lag vs benchmark and supports manual start/finish and dispose cleanup', () async {
+      when(() => mockTelemetryRepo.getTrajectoryBenchmark(any(), teamId: any(named: 'teamId')))
+          .thenAnswer((_) async => const Success(TrajectoryBenchmark(
+                trajectoryId: 'traj-1',
+                teamBestTimeSeconds: 300.0,
+                courseRecordTimeSeconds: 280.0,
+              )));
+
+      final provider = LiveRaceProvider(
+        mockTelemetryRepo,
+        locationService,
+        analyzeUseCase,
+        dataRecordingService,
+        testTrajectory,
+        isSteer: true,
+        accelerometerStream: accelController.stream,
+        gyroscopeStream: gyroController.stream,
+        analysisInterval: null,
+      );
+      await pumpEventQueue();
+
+      expect(provider.benchmark?.teamBestTimeSeconds, equals(300.0));
+      expect(provider.activeTargetLabel, equals('Team PR'));
+
+      provider.manualStartRace();
+      await pumpEventQueue();
+      expect(provider.raceState, equals(RaceState.racing));
+      expect(dataRecordingService.isRecording, isTrue);
+
+      // Simulate 50% progress at 140s elapsed vs 150s expected -> -10s ahead
+      provider.totalRaceDistance = 2000.0;
+      provider.currentDistanceToTarget = 1000.0;
+      provider.elapsedDuration = const Duration(seconds: 140);
+      expect(provider.liveLeadLagSeconds, equals(-10));
+
+      provider.cycleBenchmarkTarget();
+      expect(provider.activeTargetLabel, equals('Baanrecord'));
+      // 50% of 280s = 140s -> 0s delta
+      expect(provider.liveLeadLagSeconds, equals(0));
+
+      // Disposing mid-race stops DataRecordingService cleanly (no leaked timer)
+      provider.dispose();
+      await pumpEventQueue();
+      expect(dataRecordingService.isRecording, isFalse);
+    });
+
+    test('rower follows steer boat_status transitions and avoids duplicate team uploads', () async {
+      final provider = LiveRaceProvider(
+        mockTelemetryRepo,
+        locationService,
+        analyzeUseCase,
+        dataRecordingService,
+        testTrajectory,
+        isSteer: false,
+        seatNumber: 4,
+        side: 'port',
+        isStroke: false,
+        accelerometerStream: accelController.stream,
+        gyroscopeStream: gyroController.stream,
+        analysisInterval: null,
+      );
+      await pumpEventQueue();
+
+      expect(provider.raceState, equals(RaceState.waiting));
+
+      // Steer broadcasts racing state -> Rower starts automatically
+      teamDataController.add(TeamData(
+        strokeSpm: 29.0,
+        syncScore: 90,
+        seatPrecisions: [SeatPrecision(seat: 4, side: 'port', role: 'rower', offsetMs: -40)],
+        boatStatus: const BoatStatus(
+          speedKmh: 12.8,
+          raceState: 'racing',
+          elapsedSeconds: 15.0,
+          distanceToTargetMeters: 950.0,
+        ),
+      ));
+      await pumpEventQueue();
+
+      expect(provider.raceState, equals(RaceState.racing));
+      expect(provider.isSteerConnected, isTrue);
+      expect(provider.currentSpeedKmh, closeTo(12.8, 0.01));
+
+      // Steer broadcasts finished state -> Rower finishes without uploading duplicate team run
+      teamDataController.add(TeamData(
+        strokeSpm: 29.0,
+        syncScore: 90,
+        seatPrecisions: [SeatPrecision(seat: 4, side: 'port', role: 'rower', offsetMs: -40)],
+        boatStatus: const BoatStatus(
+          speedKmh: 12.5,
+          raceState: 'finished',
+          elapsedSeconds: 260.0,
+          distanceToTargetMeters: 0.0,
+        ),
+      ));
+      await pumpEventQueue();
+
+      expect(provider.raceState, equals(RaceState.finished));
+      expect(provider.saveStatus, equals(SessionSaveStatus.managedBySteer));
+      verifyNever(() => mockTelemetryRepo.saveRaceSession(
+        teamId: any(named: 'teamId'),
+        trajectoryId: any(named: 'trajectoryId'),
+        startTime: any(named: 'startTime'),
+        endTime: any(named: 'endTime'),
+        totalTimeSeconds: any(named: 'totalTimeSeconds'),
+        averageSpeedKmh: any(named: 'averageSpeedKmh'),
+        averageStrokeRate: any(named: 'averageStrokeRate'),
+      ));
+
+      provider.dispose();
+    });
   });
 }

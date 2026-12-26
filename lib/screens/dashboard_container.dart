@@ -1,19 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import '../models/trajectory.dart';
+import '../models/user_models.dart';
 import '../providers/live_race_provider.dart';
 import '../repositories/telemetry_repository.dart';
 import '../repositories/trajectory_repository.dart';
+import '../services/api_service.dart';
+import '../services/data_recording_service.dart';
 import '../services/location_service.dart';
+import '../services/user_preferences_service.dart';
 import '../usecases/analyze_telemetry_usecase.dart';
 import '../utils/result.dart';
-import '../services/data_recording_service.dart';
-import 'live_race_screen.dart';
-import 'package:flutter/services.dart';
-import 'rower_live_race_screen.dart';
 import '../widgets/app_drawer.dart';
-import '../models/trajectory.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
+import 'live_race_screen.dart';
+import 'rower_live_race_screen.dart';
 
 class DashboardContainer extends StatefulWidget {
   final ValueChanged<bool>? onHideNavBar;
@@ -43,41 +47,108 @@ class _DashboardContainerState extends State<DashboardContainer> {
   );
 
   String? _selectedRole;
-  int? _seatNumber;
-  String? _side;
+  int _seatNumber = 4;
+  String _side = 'port';
+  bool _isStroke = false;
+
   Trajectory? _selectedTrajectory;
   List<Trajectory> _trajectories = [];
+
+  TeamModel? _selectedTeam;
+  bool _isSoloMode = false;
+  List<TeamModel> _teams = [];
+
   bool _isLoading = true;
+  String? _loadWarning;
 
   @override
   void initState() {
     super.initState();
-    _loadTrajectories();
+    _loadInitialData();
   }
 
-  Future<void> _loadTrajectories() async {
-    final repo = context.read<TrajectoryRepository>();
-    final result = await repo.getTrajectories();
-    
+  Future<void> _loadInitialData() async {
+    final trajRepo = context.read<TrajectoryRepository>();
+    final apiService = context.read<ApiService>();
+    final telemetryRepo = context.read<TelemetryRepository>();
+    final prefsService = context.read<UserPreferencesService>();
+
+    // Flush any queued offline race uploads opportunistically
+    telemetryRepo.flushPendingUploads().catchError((_) => 0);
+
+    final savedSetup = await prefsService.load();
+    final trajFuture = trajRepo.getTrajectories();
+    final teamsFuture = apiService.fetchMyTeams();
+    final profileFuture = apiService.fetchUserProfile();
+
+    final trajResult = await trajFuture;
+    final teamsResult = await teamsFuture;
+    final profileResult = await profileFuture;
+
     if (!mounted) return;
+
+    // Seed rower preferences from saved setup; only default to Slag if user profile explicitly prefers Slag
+    var seat = savedSetup.seatNumber;
+    var side = savedSetup.side;
+    var isStroke = savedSetup.isStroke;
+    if (!savedSetup.hasSavedRowerSeat) {
+      if (profileResult case Success(value: final profile)) {
+        if (profile.preferredPositions.contains('Stuurboord') &&
+            !profile.preferredPositions.contains('Bakboord')) {
+          side = 'starboard';
+        }
+        if (profile.preferredPositions.contains('Slag')) {
+          isStroke = true;
+          seat = 8;
+        } else {
+          isStroke = false;
+          seat = 4;
+        }
+      }
+    }
+
+    final warnings = <String>[];
     setState(() {
-      switch (result) {
+      _seatNumber = seat;
+      _side = side;
+      _isStroke = isStroke;
+
+      switch (trajResult) {
         case Success(value: final data):
           _trajectories = data;
-          if (_trajectories.isNotEmpty) {
-            _selectedTrajectory = _trajectories.first;
-          }
         case Failure(exception: final e):
           debugPrint('Fout bij laden trajecten in dashboard: $e');
+          warnings.add('Trajecten konden niet geladen worden (standaard GPX-traject actief).');
       }
       if (_trajectories.isEmpty) {
         _trajectories = [gpxDefaultTrajectory];
-        _selectedTrajectory = gpxDefaultTrajectory;
       }
+      _selectedTrajectory = _trajectories
+              .where((t) => t.id == savedSetup.trajectoryId)
+              .firstOrNull ??
+          _trajectories.first;
+
+      switch (teamsResult) {
+        case Success(value: final teams):
+          _teams = teams;
+        case Failure(exception: final e):
+          debugPrint('Fout bij laden teams in dashboard: $e');
+          warnings.add('Teams konden niet geladen worden (Solo-modus actief).');
+      }
+      if (_teams.isNotEmpty) {
+        _selectedTeam =
+            _teams.where((t) => t.id == savedSetup.teamId).firstOrNull ?? _teams.first;
+        _isSoloMode = false;
+      } else {
+        _selectedTeam = null;
+        _isSoloMode = true;
+      }
+
+      _loadWarning = warnings.isEmpty ? null : warnings.join(' ');
       _isLoading = false;
     });
 
-    if (_trajectories.isNotEmpty) {
+    if (_trajectories.length > 1 && savedSetup.trajectoryId == null) {
       _sortTrajectoriesByLocation(_trajectories);
     }
   }
@@ -89,30 +160,22 @@ class _DashboardContainerState extends State<DashboardContainer> {
       if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
         pos = await Geolocator.getLastKnownPosition();
         pos ??= await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.low, 
-              timeLimit: Duration(seconds: 3),
-            ));
-      } else if (perm == LocationPermission.denied) {
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(seconds: 3),
+          ),
+        );
+      } else {
         return;
       }
 
-      if (pos != null && mounted) {
+      if (mounted) {
         final userLatLng = LatLng(pos.latitude, pos.longitude);
         const distance = Distance();
-
         setState(() {
           _trajectories.sort((a, b) {
-            final centerA = LatLng(
-              (a.startNorthLat + a.startSouthLat) / 2,
-              (a.startNorthLng + a.startSouthLng) / 2,
-            );
-            final centerB = LatLng(
-              (b.startNorthLat + b.startSouthLat) / 2,
-              (b.startNorthLng + b.startSouthLng) / 2,
-            );
-            final distA = distance.as(LengthUnit.Meter, userLatLng, centerA);
-            final distB = distance.as(LengthUnit.Meter, userLatLng, centerB);
+            final distA = distance.as(LengthUnit.Meter, userLatLng, a.startCenter);
+            final distB = distance.as(LengthUnit.Meter, userLatLng, b.startCenter);
             return distA.compareTo(distB);
           });
           if (_trajectories.isNotEmpty) {
@@ -121,89 +184,283 @@ class _DashboardContainerState extends State<DashboardContainer> {
         });
       }
     } catch (_) {
-      // Negeer errors, we laten dan gewoon de default volgorde (id/naam) staan
+      // Leave default order if GPS lookup fails
     }
   }
 
   Future<void> _setRole(String role) async {
+    final prefs = context.read<UserPreferencesService>();
+    await prefs.saveRole(role);
+    if (_selectedTrajectory != null) {
+      await prefs.saveTrajectoryId(_selectedTrajectory!.id);
+    }
+    await prefs.saveTeamId(_isSoloMode ? null : _selectedTeam?.id);
+
     widget.onHideNavBar?.call(true);
+
+    // Keep screen awake on water and unlock Portrait + Landscape for both roles.
+    try {
+      await WakelockPlus.enable();
+    } catch (_) {}
     await SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
     ]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+    if (!mounted) return;
     setState(() {
       _selectedRole = role;
     });
   }
 
   Future<void> _promptRowerDetails() async {
-    int selectedSeat = 8;
-    String selectedSide = 'port';
+    final maxSeats = _selectedTeam != null
+        ? SloopBoatTypes.defaultSeatsFor(_selectedTeam!.boatType)
+        : 8;
+    int selectedSeat = _seatNumber.clamp(1, maxSeats);
+    String selectedSide = _side;
+    bool selectedIsStroke = _isStroke;
 
-    final result = await showDialog<bool>(
+    final confirmed = await showModalBottomSheet<bool>(
       context: context,
-      builder: (context) {
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
         return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text('Jouw Bank in de Boot'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('Op welke bank zit je?'),
-                  DropdownButton<int>(
-                    value: selectedSeat,
-                    isExpanded: true,
-                    items: List.generate(8, (i) => i + 1).map((e) => DropdownMenuItem(value: e, child: Text('Bank $e'))).toList(),
-                    onChanged: (val) {
-                      setDialogState(() => selectedSeat = val!);
-                    }
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Aan welke kant roei je?'),
-                  DropdownButton<String>(
-                    value: selectedSide,
-                    isExpanded: true,
-                    items: const [
-                      DropdownMenuItem(value: 'port', child: Text('Bakboord (Rood)')),
-                      DropdownMenuItem(value: 'starboard', child: Text('Stuurboord (Groen)')),
-                    ],
-                    onChanged: (val) {
-                      setDialogState(() => selectedSide = val!);
-                    }
-                  ),
-                ],
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD9DADB),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Jouw Plek in de Sloep',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF021C4B),
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Kies je bank',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF5C5F60),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: List.generate(maxSeats, (i) {
+                        final seat = i + 1;
+                        final isSelected = seat == selectedSeat;
+                        return SizedBox(
+                          width: (MediaQuery.of(ctx).size.width - 64) / 4,
+                          height: 48,
+                          child: ElevatedButton(
+                            onPressed: () {
+                              setSheetState(() {
+                                selectedSeat = seat;
+                                selectedIsStroke = seat == maxSeats;
+                              });
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor:
+                                  isSelected ? const Color(0xFF021C4B) : const Color(0xFFF3F4F6),
+                              foregroundColor: isSelected ? Colors.white : const Color(0xFF1A1C1C),
+                              elevation: 0,
+                              padding: EdgeInsets.zero,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(
+                                  color: isSelected
+                                      ? const Color(0xFF021C4B)
+                                      : const Color(0xFFD9DADB),
+                                ),
+                              ),
+                            ),
+                            child: Text(
+                              'Bank $seat',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Boord (kant van je riem)',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF5C5F60),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _sideToggleButton(
+                            label: 'Bakboord',
+                            subtitle: 'Rood',
+                            color: const Color(0xFFD0021B),
+                            selected: selectedSide == 'port',
+                            onTap: () => setSheetState(() => selectedSide = 'port'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _sideToggleButton(
+                            label: 'Stuurboord',
+                            subtitle: 'Groen',
+                            color: const Color(0xFF27AE60),
+                            selected: selectedSide == 'starboard',
+                            onTap: () => setSheetState(() => selectedSide = 'starboard'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Ik zit op Slag (tempo-aangever)',
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                      ),
+                      subtitle: const Text(
+                        'Teamgenoten synchroniseren hun inpik op jouw slagtempo',
+                        style: TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+                      ),
+                      value: selectedIsStroke,
+                      activeThumbColor: const Color(0xFF27AE60),
+                      onChanged: (v) => setSheetState(() => selectedIsStroke = v),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      height: 52,
+                      child: ElevatedButton.icon(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        icon: const Icon(Icons.rowing, color: Colors.white),
+                        label: const Text(
+                          'Start Roeierscherm',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF27AE60),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Annuleren'),
-                ),
-                ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Starten'),
-                ),
-              ],
             );
-          }
+          },
         );
-      }
+      },
     );
 
-    if (result == true) {
+    if (confirmed == true && mounted) {
       _seatNumber = selectedSeat;
       _side = selectedSide;
-      _setRole('roeier');
+      _isStroke = selectedIsStroke;
+      await context.read<UserPreferencesService>().saveRowerSetup(
+            seatNumber: _seatNumber,
+            side: _side,
+            isStroke: _isStroke,
+          );
+      await _setRole('roeier');
     }
+  }
+
+  Widget _sideToggleButton({
+    required String label,
+    required String subtitle,
+    required Color color,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.14) : const Color(0xFFF9F9F9),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? color : const Color(0xFFD9DADB),
+            width: selected ? 2.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: selected ? color : const Color(0xFF1A1C1C),
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11, color: Color(0xFF5C5F60)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _clearRole() async {
     widget.onHideNavBar?.call(false);
+    try {
+      await WakelockPlus.disable();
+    } catch (_) {}
     await SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
     ]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    if (!mounted) return;
     setState(() {
       _selectedRole = null;
     });
@@ -222,8 +479,12 @@ class _DashboardContainerState extends State<DashboardContainer> {
         AnalyzeTelemetryUseCase(),
         context.read<DataRecordingService>(),
         _selectedTrajectory!,
-        seatNumber: _seatNumber,
-        side: _side,
+        selectedTeam: _isSoloMode ? null : _selectedTeam,
+        isSoloMode: _isSoloMode,
+        isSteer: _selectedRole == 'stuur',
+        seatNumber: _selectedRole == 'roeier' ? _seatNumber : null,
+        side: _selectedRole == 'roeier' ? _side : null,
+        isStroke: _selectedRole == 'roeier' ? _isStroke : false,
       ),
       child: _selectedRole == 'stuur'
           ? LiveRaceScreen(onStop: _clearRole)
@@ -234,108 +495,278 @@ class _DashboardContainerState extends State<DashboardContainer> {
   Widget _buildRoleSelectionScreen() {
     final textTheme = Theme.of(context).textTheme;
     final locationService = context.watch<LocationService>();
+    final apiService = context.read<ApiService>();
 
     return Scaffold(
       backgroundColor: const Color(0xFFF9F9F9),
       appBar: AppBar(
-        title: const Text('Kies je Rol'),
-        centerTitle: true,
+        backgroundColor: const Color(0xFFF9F9F9),
+        scrolledUnderElevation: 0,
+        elevation: 0,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1.0),
+          child: Container(color: const Color(0xFFD9DADB), height: 1.0),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.directions_boat, color: Color(0xFF1D3261)),
+            const SizedBox(width: 12),
+            Text(
+              'BRUG TOT BRUG',
+              style: textTheme.headlineMedium?.copyWith(
+                color: const Color(0xFF1D3261),
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.5,
+              ),
+            ),
+          ],
+        ),
         actions: [
           Builder(
             builder: (context) => IconButton(
-              icon: const Icon(Icons.menu),
+              icon: const Icon(Icons.menu, color: Color(0xFF1D3261)),
               onPressed: () => Scaffold.of(context).openEndDrawer(),
             ),
-          )
+          ),
         ],
       ),
       endDrawer: const AppDrawer(),
-      body: Center(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_isLoading)
-                  const Center(child: CircularProgressIndicator())
-                else ...[
-                  Text(
-                    'Kies een Traject',
-                    style: textTheme.headlineMedium?.copyWith(
-                      color: const Color(0xFF021C4B),
-                      fontWeight: FontWeight.bold,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  if (_trajectories.isEmpty)
-                    const Text('Geen trajecten gevonden.', textAlign: TextAlign.center)
-                  else
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: _loadInitialData,
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  locationService.isSimulationMode ? 170 : 28,
+                ),
+                children: [
+                  if (_loadWarning != null)
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: const Color(0xFFFEE2E2),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFD9DADB)),
+                        border: Border.all(color: const Color(0xFFD0021B)),
                       ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<Trajectory>(
-                          isExpanded: true,
-                          value: _selectedTrajectory,
-                          items: _trajectories.map((traj) {
-                            return DropdownMenuItem(
-                              value: traj,
-                              child: Text(traj.name),
-                            );
-                          }).toList(),
-                          onChanged: (val) {
-                            setState(() {
-                              _selectedTrajectory = val;
-                            });
-                          },
-                        ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.warning_amber_rounded, color: Color(0xFFD0021B), size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _loadWarning!,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF991B1B),
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loadInitialData,
+                            child: const Text(
+                              'Opnieuw',
+                              style: TextStyle(
+                                color: Color(0xFF991B1B),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  const SizedBox(height: 32),
+
+                  if (apiService.isDemoMode)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF3E0),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFF2994A)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.science_outlined, color: Color(0xFFD97706), size: 20),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Demo-modus actief — voorbeeldteams en GPX-simulatie beschikbaar.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF92400E),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // 1. Team Selector
                   Text(
-                    'Wat is je rol in de boot vandaag?',
+                    'TEAM / SLOEP',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: const Color(0xFF5C5F60),
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFD9DADB)),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: _isSoloMode ? '__solo__' : (_selectedTeam?.id ?? '__solo__'),
+                        items: [
+                          ..._teams.map((t) => DropdownMenuItem(
+                                value: t.id,
+                                child: Text(
+                                  '${t.name} (${t.boatType})',
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                              )),
+                          const DropdownMenuItem(
+                            value: '__solo__',
+                            child: Text(
+                              'Solo / Vrije Training (lokaal)',
+                              style: TextStyle(color: Color(0xFF5C5F60)),
+                            ),
+                          ),
+                        ],
+                        onChanged: (val) {
+                          setState(() {
+                            if (val == '__solo__' || val == null) {
+                              _isSoloMode = true;
+                              _selectedTeam = null;
+                            } else {
+                              _isSoloMode = false;
+                              _selectedTeam = _teams.where((t) => t.id == val).firstOrNull;
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 20),
+
+                  // 2. Trajectory Selector
+                  Text(
+                    'TRAJECT',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: const Color(0xFF5C5F60),
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFD9DADB)),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<Trajectory>(
+                        isExpanded: true,
+                        value: _selectedTrajectory,
+                        items: _trajectories.map((traj) {
+                          return DropdownMenuItem(
+                            value: traj,
+                            child: Text(
+                              '${traj.name} · ${traj.formattedDistance}',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          setState(() => _selectedTrajectory = val);
+                        },
+                      ),
+                    ),
+                  ),
+                  if (_selectedTrajectory != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, left: 4),
+                      child: Row(
+                        children: [
+                          Text(
+                            _selectedTrajectory!.startBridgeName,
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6),
+                            child: Icon(Icons.arrow_forward, size: 13, color: Color(0xFF5C5F60)),
+                          ),
+                          Flexible(
+                            child: Text(
+                              _selectedTrajectory!.finishBridgeName,
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF5C5F60)),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  const SizedBox(height: 24),
+
+                  // 3. Role Selection
+                  Text(
+                    'Kies je rol in de boot',
                     style: textTheme.titleLarge?.copyWith(
                       color: const Color(0xFF021C4B),
                       fontWeight: FontWeight.bold,
                     ),
-                    textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 12),
                   _buildRoleCard(
                     title: 'Stuur / Coach',
-                    description: 'Gedetailleerd dashboard met GPS, tegenstanders en team synchronisatie.',
-                    icon: Icons.person,
+                    description:
+                        'Tijd, snelheid (/500m), voorsprong t.o.v. PR, live rivierkaart en crew-sync per bank.',
+                    icon: Icons.explore,
+                    accentColor: const Color(0xFF021C4B),
                     onTap: _selectedTrajectory == null ? () {} : () => _setRole('stuur'),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   _buildRoleCard(
                     title: 'Roeier',
-                    description: 'Landscape modus. Enorme getallen voor SPM en peddel-data.',
-                    icon: Icons.directions_boat,
-                    onTap: _selectedTrajectory == null ? () {} : () => _promptRowerDetails(),
+                    description:
+                        'Staand & liggend scherm. Groot slagtempo (SPM), live sync met Slag en riemhoek-data.',
+                    subtitleBadge:
+                        'Laatst: Bank ${_seatNumber.clamp(1, _selectedTeam != null ? SloopBoatTypes.defaultSeatsFor(_selectedTeam!.boatType) : 8)} · ${_side == "port" ? "Bakboord" : "Stuurboord"}${_isStroke ? " (Slag)" : ""}',
+                    icon: Icons.rowing,
+                    accentColor: const Color(0xFF27AE60),
+                    onTap: _selectedTrajectory == null ? () {} : _promptRowerDetails,
                   ),
+
+                  // 4. GPX Simulation Toggle
                   _buildSimulationToggle(locationService),
                 ],
-              ],
+              ),
             ),
-          ),
-        ),
-      ),
     );
   }
 
   Widget _buildSimulationToggle(LocationService locationService) {
     final isSim = locationService.isSimulationMode;
     return Container(
-      margin: const EdgeInsets.only(top: 24),
-      padding: const EdgeInsets.all(16),
+      margin: const EdgeInsets.only(top: 20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: isSim ? const Color(0xFFFFF3E0) : Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -368,8 +799,8 @@ class _DashboardContainerState extends State<DashboardContainer> {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 ),
                 Text(
-                  'Simuleer GPS op de IJssel in Deventer',
-                  style: TextStyle(color: Color(0xFF717C96), fontSize: 12),
+                  'Simuleer GPS + crew-sync op de IJssel in Deventer',
+                  style: TextStyle(color: Color(0xFF5C5F60), fontSize: 12),
                 ),
               ],
             ),
@@ -393,7 +824,9 @@ class _DashboardContainerState extends State<DashboardContainer> {
   Widget _buildRoleCard({
     required String title,
     required String description,
+    String? subtitleBadge,
     required IconData icon,
+    required Color accentColor,
     required VoidCallback onTap,
   }) {
     return Card(
@@ -407,17 +840,17 @@ class _DashboardContainerState extends State<DashboardContainer> {
         borderRadius: BorderRadius.circular(16),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.all(18.0),
           child: Row(
             children: [
               Container(
-                width: 48,
-                height: 48,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEEEEE),
-                  borderRadius: BorderRadius.circular(12),
+                  color: accentColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(icon, color: const Color(0xFF021C4B), size: 28),
+                child: Icon(icon, color: accentColor, size: 28),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -427,7 +860,7 @@ class _DashboardContainerState extends State<DashboardContainer> {
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 16,
+                        fontSize: 17,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF021C4B),
                       ),
@@ -437,9 +870,20 @@ class _DashboardContainerState extends State<DashboardContainer> {
                       description,
                       style: const TextStyle(
                         fontSize: 12,
-                        color: Color(0xFF717C96),
+                        color: Color(0xFF5C5F60),
                       ),
                     ),
+                    if (subtitleBadge != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        subtitleBadge,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: accentColor,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

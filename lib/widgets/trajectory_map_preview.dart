@@ -11,29 +11,12 @@ class TrajectoryMapPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Calculate bounding box
-    final lats = [
-      trajectory.startNorthLat,
-      trajectory.startSouthLat,
-      trajectory.finishNorthLat,
-      trajectory.finishSouthLat,
-    ];
-    final lngs = [
-      trajectory.startNorthLng,
-      trajectory.startSouthLng,
-      trajectory.finishNorthLng,
-      trajectory.finishSouthLng,
-    ];
+    final startP1 = LatLng(trajectory.startNorthLat, trajectory.startNorthLng);
+    final startP2 = LatLng(trajectory.startSouthLat, trajectory.startSouthLng);
+    final finishP1 = LatLng(trajectory.finishNorthLat, trajectory.finishNorthLng);
+    final finishP2 = LatLng(trajectory.finishSouthLat, trajectory.finishSouthLng);
 
-    final minLat = lats.reduce((a, b) => a < b ? a : b);
-    final maxLat = lats.reduce((a, b) => a > b ? a : b);
-    final minLng = lngs.reduce((a, b) => a < b ? a : b);
-    final maxLng = lngs.reduce((a, b) => a > b ? a : b);
-
-    final bounds = LatLngBounds(
-      LatLng(minLat, minLng),
-      LatLng(maxLat, maxLng),
-    );
+    final bounds = LatLngBounds.fromPoints([startP1, startP2, finishP1, finishP2]);
 
     return SizedBox(
       height: height,
@@ -43,34 +26,35 @@ class TrajectoryMapPreview extends StatelessWidget {
           options: MapOptions(
             initialCameraFit: CameraFit.bounds(
               bounds: bounds,
-              padding: const EdgeInsets.all(16.0),
+              padding: const EdgeInsets.all(20.0),
             ),
             interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
           ),
           children: [
             TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.casteleijn.bridge_to_bridge',
+              urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+              subdomains: const ['a', 'b', 'c', 'd'],
+              userAgentPackageName: 'com.bridgetobridge.app',
             ),
             PolylineLayer(
               polylines: [
+                // Connecting river course line
+                Polyline(
+                  points: [trajectory.startCenter, trajectory.finishCenter],
+                  color: const Color(0xFF021C4B).withValues(alpha: 0.45),
+                  strokeWidth: 3.0,
+                ),
                 // Start line
                 Polyline(
-                  points: [
-                    LatLng(trajectory.startNorthLat, trajectory.startNorthLng),
-                    LatLng(trajectory.startSouthLat, trajectory.startSouthLng),
-                  ],
-                  color: Colors.green,
-                  strokeWidth: 4.0,
+                  points: [startP1, startP2],
+                  color: const Color(0xFF27AE60),
+                  strokeWidth: 5.0,
                 ),
                 // Finish line
                 Polyline(
-                  points: [
-                    LatLng(trajectory.finishNorthLat, trajectory.finishNorthLng),
-                    LatLng(trajectory.finishSouthLat, trajectory.finishSouthLng),
-                  ],
-                  color: Colors.red,
-                  strokeWidth: 4.0,
+                  points: [finishP1, finishP2],
+                  color: const Color(0xFFD0021B),
+                  strokeWidth: 5.0,
                 ),
               ],
             ),

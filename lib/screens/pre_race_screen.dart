@@ -12,37 +12,36 @@ class PreRaceScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<LiveRaceProvider>(
       builder: (context, provider, child) {
-        final distanceToStart = provider.currentDistanceToTarget != null 
+        final distanceToStart = provider.currentDistanceToTarget != null
             ? provider.currentDistanceToTarget!.toStringAsFixed(0)
             : '--';
-            
-        final spm = provider.currentMetrics?.spm != null 
-            ? provider.currentMetrics!.spm!.toStringAsFixed(0) 
-            : '--';
+
+        final spm = provider.displaySpm != null ? provider.displaySpm!.toStringAsFixed(0) : '--';
 
         return Scaffold(
           backgroundColor: Colors.black,
           body: SafeArea(
             child: Column(
               children: [
-                // TOP BAR: Status
-                Padding(
-                  padding: const EdgeInsets.only(top: 16, left: 16, right: 16),
+                const Padding(
+                  padding: EdgeInsets.only(top: 16, left: 16, right: 16),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(Icons.location_on, color: Color(0xFFF2994A), size: 16),
-                      const SizedBox(width: 8),
-                      const Text(
-                        "WACHTEN OP START...",
-                        style: TextStyle(color: Color(0xFF5C5F60), fontSize: 16, fontWeight: FontWeight.bold),
+                      Icon(Icons.location_on, color: Color(0xFFF2994A), size: 18),
+                      SizedBox(width: 8),
+                      Text(
+                        'WACHTEN OP START...',
+                        style: TextStyle(
+                          color: Color(0xFFB8C2CC),
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
-                
-                // MASSIVE DISTANCE CARD
                 Expanded(
                   flex: 3,
                   child: Container(
@@ -56,23 +55,40 @@ class PreRaceScreen extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Text('AFSTAND TOT START', style: TextStyle(color: Color(0xFF5C5F60), fontSize: 20, fontWeight: FontWeight.bold)),
+                        const Text(
+                          'AFSTAND TOT START',
+                          style: TextStyle(
+                            color: Color(0xFFB8C2CC),
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                         const Spacer(),
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
                             distanceToStart,
-                            style: const TextStyle(color: Color(0xFFF2994A), fontSize: 150, fontWeight: FontWeight.bold, height: 1.0),
+                            style: const TextStyle(
+                              color: Color(0xFFF2994A),
+                              fontSize: 150,
+                              fontWeight: FontWeight.bold,
+                              height: 1.0,
+                            ),
                           ),
                         ),
-                        const Text('METER', style: TextStyle(color: Color(0xFF5C5F60), fontSize: 24, fontWeight: FontWeight.bold)),
+                        const Text(
+                          'METER',
+                          style: TextStyle(
+                            color: Color(0xFFB8C2CC),
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                         const Spacer(),
                       ],
                     ),
                   ),
                 ),
-                
-                // ROW 2: WARMUP STATS
                 Expanded(
                   flex: 2,
                   child: Row(
@@ -84,12 +100,19 @@ class PreRaceScreen extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: const Color(0xFF1A1C1C),
                             borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: const Color(0xFF5C5F60), width: 2),
+                            border: Border.all(color: const Color(0xFF3A4250), width: 2),
                           ),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              const Text('SLAGTEMPO', style: TextStyle(color: Color(0xFF5C5F60), fontSize: 18, fontWeight: FontWeight.bold)),
+                              const Text(
+                                'SLAGTEMPO',
+                                style: TextStyle(
+                                  color: Color(0xFFB8C2CC),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
                               const Spacer(),
                               FittedBox(
                                 fit: BoxFit.scaleDown,
@@ -100,10 +123,22 @@ class PreRaceScreen extends StatelessWidget {
                                   children: [
                                     Text(
                                       spm,
-                                      style: const TextStyle(color: Colors.white, fontSize: 80, fontWeight: FontWeight.bold, height: 1.0),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 80,
+                                        fontWeight: FontWeight.bold,
+                                        height: 1.0,
+                                      ),
                                     ),
                                     const SizedBox(width: 8),
-                                    const Text('s/m', style: TextStyle(color: Color(0xFF5C5F60), fontSize: 24, fontWeight: FontWeight.bold)),
+                                    const Text(
+                                      's/m',
+                                      style: TextStyle(
+                                        color: Color(0xFFB8C2CC),
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -119,16 +154,24 @@ class PreRaceScreen extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: const Color(0xFF1A1C1C),
                             borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: const Color(0xFF5C5F60), width: 2),
+                            border: Border.all(color: const Color(0xFF3A4250), width: 2),
                           ),
                           child: const Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.directions_boat, color: Color(0xFF5C5F60), size: 48),
+                              Icon(Icons.directions_boat, color: Color(0xFFB8C2CC), size: 48),
                               SizedBox(height: 16),
                               FittedBox(
                                 fit: BoxFit.scaleDown,
-                                child: Text('NAVIGEER\nNAAR DE BRUG', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF5C5F60), fontSize: 16, fontWeight: FontWeight.bold)),
+                                child: Text(
+                                  'NAVIGEER\nNAAR DE BRUG',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Color(0xFFB8C2CC),
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -137,8 +180,6 @@ class PreRaceScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                
-                // BOTTOM: Buttons
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: Row(
@@ -149,26 +190,64 @@ class PreRaceScreen extends StatelessWidget {
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFFD0021B),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                            padding: const EdgeInsets.symmetric(vertical: 20),
+                            padding: const EdgeInsets.symmetric(vertical: 18),
                           ),
-                          child: const Text('ANNULEER', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                          child: const Text(
+                            'ANNULEER',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: onRaceStart,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF27AE60),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            padding: const EdgeInsets.symmetric(vertical: 18),
+                          ),
+                          child: const Text(
+                            'START NU',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: ElevatedButton(
                           onPressed: () {
-                             provider.calibrate();
-                             ScaffoldMessenger.of(context).showSnackBar(
-                               const SnackBar(content: Text('Peddel rotatie gecentreerd!'), duration: Duration(seconds: 2)),
-                             );
+                            final ok = provider.calibrate();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok ? 'Riemhoek gecentreerd!' : 'Wacht op sensordata...',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF021C4B),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                            padding: const EdgeInsets.symmetric(vertical: 20),
+                            padding: const EdgeInsets.symmetric(vertical: 18),
                           ),
-                          child: const Text('KALIBREER', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                          child: const Text(
+                            'KALIBREER',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
                       ),
                     ],

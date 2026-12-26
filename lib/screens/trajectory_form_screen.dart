@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:go_router/go_router.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
 import '../models/trajectory.dart';
-import '../repositories/trajectory_repository.dart';
 import '../providers/trajectory_wizard_state.dart';
+import '../repositories/trajectory_repository.dart';
 import '../utils/result.dart';
 import '../utils/trajectory_geometry_utils.dart';
 import 'map_picker_screen.dart';
@@ -39,7 +39,6 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
       _wizardState.finishP1 = LatLng(t.finishNorthLat, t.finishNorthLng);
       _wizardState.finishP2 = LatLng(t.finishSouthLat, t.finishSouthLng);
       _wizardState.finishBearing = t.finishDirectionBearing;
-      // Assume completed if editing existing
       _wizardState.setCompleteForEditing();
     }
   }
@@ -48,6 +47,33 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
   void dispose() {
     _wizardState.dispose();
     super.dispose();
+  }
+
+  Future<void> _openMapPicker() async {
+    // Work on a temporary clone so backing out never wipes an existing trajectory!
+    final draft = TrajectoryWizardState();
+    final existing = _wizardState.result;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => MapPickerScreen(
+          wizardState: draft,
+          existingReference: existing,
+          initialFocusPoint: existing != null
+              ? LatLng(
+                  (existing.startP1.latitude + existing.finishP1.latitude) / 2,
+                  (existing.startP1.longitude + existing.finishP1.longitude) / 2,
+                )
+              : null,
+        ),
+      ),
+    );
+
+    if (draft.isComplete && draft.result != null) {
+      _wizardState.loadResult(draft.result!);
+    }
+    draft.dispose();
   }
 
   Future<void> _submit() async {
@@ -60,44 +86,39 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
     }
 
     _formKey.currentState!.save();
-
-    setState(() {
-      _isLoading = true;
-    });
+    setState(() => _isLoading = true);
 
     final tr = _wizardState.result!;
-      final sN = tr.startP1.latitude > tr.startP2.latitude ? tr.startP1 : tr.startP2;
-      final sS = tr.startP1.latitude > tr.startP2.latitude ? tr.startP2 : tr.startP1;
-      final fN = tr.finishP1.latitude > tr.finishP2.latitude ? tr.finishP1 : tr.finishP2;
-      final fS = tr.finishP1.latitude > tr.finishP2.latitude ? tr.finishP2 : tr.finishP1;
+    final sN = tr.startP1.latitude > tr.startP2.latitude ? tr.startP1 : tr.startP2;
+    final sS = tr.startP1.latitude > tr.startP2.latitude ? tr.startP2 : tr.startP1;
+    final fN = tr.finishP1.latitude > tr.finishP2.latitude ? tr.finishP1 : tr.finishP2;
+    final fS = tr.finishP1.latitude > tr.finishP2.latitude ? tr.finishP2 : tr.finishP1;
 
-      final newTrajectory = Trajectory(
-        id: widget.trajectory?.id ?? '', // Preserve ID if editing
-        name: _wizardState.name,
-        startBridgeName: _wizardState.startBridgeName,
-        startNorthLat: sN.latitude,
-        startNorthLng: sN.longitude,
-        startSouthLat: sS.latitude,
-        startSouthLng: sS.longitude,
-        startDirectionBearing: tr.startBearing,
-        finishBridgeName: _wizardState.finishBridgeName,
-        finishNorthLat: fN.latitude,
-        finishNorthLng: fN.longitude,
-        finishSouthLat: fS.latitude,
-        finishSouthLng: fS.longitude,
-        finishDirectionBearing: tr.finishBearing,
-      );
+    final newTrajectory = Trajectory(
+      id: widget.trajectory?.id ?? '',
+      name: _wizardState.name,
+      startBridgeName: _wizardState.startBridgeName,
+      startNorthLat: sN.latitude,
+      startNorthLng: sN.longitude,
+      startSouthLat: sS.latitude,
+      startSouthLng: sS.longitude,
+      startDirectionBearing: tr.startBearing,
+      finishBridgeName: _wizardState.finishBridgeName,
+      finishNorthLat: fN.latitude,
+      finishNorthLng: fN.longitude,
+      finishSouthLat: fS.latitude,
+      finishSouthLng: fS.longitude,
+      finishDirectionBearing: tr.finishBearing,
+    );
 
     final trajectoryRepository = context.read<TrajectoryRepository>();
-    final result = widget.trajectory == null 
-      ? await trajectoryRepository.createTrajectory(newTrajectory)
-      : await trajectoryRepository.updateTrajectory(newTrajectory);
-    
+    final result = widget.trajectory == null
+        ? await trajectoryRepository.createTrajectory(newTrajectory)
+        : await trajectoryRepository.updateTrajectory(newTrajectory);
+
     if (mounted) {
-      setState(() {
-        _isLoading = false;
-      });
-      
+      setState(() => _isLoading = false);
+
       switch (result) {
         case Success():
           context.pop(true);
@@ -119,13 +140,13 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
           border: const OutlineInputBorder(),
         ),
         validator: (value) {
-          if (value == null || value.isEmpty) {
+          if (value == null || value.trim().isEmpty) {
             return 'Dit veld is verplicht';
           }
           return null;
         },
         onSaved: (value) {
-          if (value != null) onSaved(value);
+          if (value != null) onSaved(value.trim());
         },
       ),
     );
@@ -147,52 +168,62 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
             child: const Center(
               child: Text(
                 'Nog geen traject getekend',
-                style: TextStyle(color: Colors.grey, fontSize: 16),
+                style: TextStyle(color: Color(0xFF5C5F60), fontSize: 16),
               ),
             ),
           );
         }
 
         final tr = _wizardState.result!;
-        // Center map roughly between start and finish
-        final centerLat = (tr.startP1.latitude + tr.finishP1.latitude) / 2;
-        final centerLng = (tr.startP1.longitude + tr.finishP1.longitude) / 2;
+        final bounds = LatLngBounds.fromPoints([tr.startP1, tr.startP2, tr.finishP1, tr.finishP2]);
 
         return Container(
-          height: 250,
+          height: 240,
           width: double.infinity,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.blueAccent, width: 2),
+            border: Border.all(color: const Color(0xFF1D3261), width: 2),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: FlutterMap(
+              key: ValueKey('${tr.startP1.latitude}_${tr.finishP2.longitude}'),
               options: MapOptions(
-                initialCenter: LatLng(centerLat, centerLng),
-                initialZoom: 13.0,
-                interactionOptions: const InteractionOptions(
-                  flags: InteractiveFlag.none, // Read only preview
+                initialCameraFit: CameraFit.bounds(
+                  bounds: bounds,
+                  padding: const EdgeInsets.all(28),
                 ),
+                interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
               ),
               children: [
                 TileLayer(
-                  urlTemplate: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                  urlTemplate:
+                      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
                   userAgentPackageName: 'com.bridgetobridge.app',
                 ),
                 PolylineLayer(
                   polylines: [
-                    Polyline(points: [tr.startP1, tr.startP2], strokeWidth: 4.0, color: Colors.blueAccent),
                     Polyline(
-                      points: TrajectoryGeometryUtils.getArrowHead(tr.startP1, tr.startP2, tr.startBearing),
+                      points: [tr.startP1, tr.startP2],
+                      strokeWidth: 4.0,
+                      color: const Color(0xFF27AE60),
+                    ),
+                    Polyline(
+                      points: TrajectoryGeometryUtils.getArrowHead(
+                          tr.startP1, tr.startP2, tr.startBearing),
                       strokeWidth: 6.0,
                       color: const Color(0xFF27AE60),
                     ),
-                    Polyline(points: [tr.finishP1, tr.finishP2], strokeWidth: 4.0, color: Colors.redAccent),
                     Polyline(
-                      points: TrajectoryGeometryUtils.getArrowHead(tr.finishP1, tr.finishP2, tr.finishBearing),
+                      points: [tr.finishP1, tr.finishP2],
+                      strokeWidth: 4.0,
+                      color: const Color(0xFFD0021B),
+                    ),
+                    Polyline(
+                      points: TrajectoryGeometryUtils.getArrowHead(
+                          tr.finishP1, tr.finishP2, tr.finishBearing),
                       strokeWidth: 6.0,
-                      color: const Color(0xFF27AE60),
+                      color: const Color(0xFFD0021B),
                     ),
                   ],
                 ),
@@ -217,17 +248,32 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16.0),
                 children: [
-                  const Text('Algemeen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  _buildTextField('Naam Traject', (v) => _wizardState.name = v, initialValue: widget.trajectory?.name),
-                  _buildTextField('Start Brug Naam', (v) => _wizardState.startBridgeName = v, initialValue: widget.trajectory?.startBridgeName),
-                  _buildTextField('Finish Brug Naam', (v) => _wizardState.finishBridgeName = v, initialValue: widget.trajectory?.finishBridgeName),
-                  
+                  const Text(
+                    'Algemeen',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  _buildTextField(
+                    'Naam Traject',
+                    (v) => _wizardState.name = v,
+                    initialValue: widget.trajectory?.name,
+                  ),
+                  _buildTextField(
+                    'Start Brug Naam',
+                    (v) => _wizardState.startBridgeName = v,
+                    initialValue: widget.trajectory?.startBridgeName,
+                  ),
+                  _buildTextField(
+                    'Finish Brug Naam',
+                    (v) => _wizardState.finishBridgeName = v,
+                    initialValue: widget.trajectory?.finishBridgeName,
+                  ),
                   const SizedBox(height: 24),
-                  const Text('Traject Route', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const Text(
+                    'Traject Route',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
                   const SizedBox(height: 8),
-                  
                   _buildMapPreview(),
-                  
                   const SizedBox(height: 16),
                   ListenableBuilder(
                     listenable: _wizardState,
@@ -237,27 +283,22 @@ class _TrajectoryFormScreenState extends State<TrajectoryFormScreen> {
                           backgroundColor: const Color(0xFF27AE60),
                           padding: const EdgeInsets.symmetric(vertical: 16),
                         ),
-                        onPressed: () async {
-                          if (_wizardState.isComplete) {
-                            _wizardState.resetMap();
-                          }
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => MapPickerScreen(wizardState: _wizardState),
-                            ),
-                          );
-                        },
+                        onPressed: _openMapPicker,
                         icon: const Icon(Icons.map, color: Colors.white),
                         label: Text(
-                          !_wizardState.isComplete ? 'Teken Traject op Kaart' : 'Wijzig Traject op Kaart',
-                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                          !_wizardState.isComplete
+                              ? 'Teken Traject op Kaart'
+                              : 'Wijzig Traject op Kaart',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       );
                     },
                   ),
-
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 28),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF1D3261),

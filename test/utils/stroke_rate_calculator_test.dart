@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bridge_to_bridge_app/utils/stroke_rate_calculator.dart';
 
@@ -50,6 +51,26 @@ void main() {
 
     test('Returns null when data is empty', () {
       expect(StrokeRateCalculator.calculateSPM([]), isNull);
+    });
+
+    test('Detects smooth 26 SPM linear boat surge without 2x harmonic doubling', () {
+      // 10 seconds at 50 Hz of smooth 3.0 m/s^2 bipolar sinusoidal surge at 26 SPM (period = 2.3077s)
+      const spmTarget = 26.0;
+      const periodSec = 60.0 / spmTarget;
+      final data = List.generate(500, (i) {
+        final tSec = i * 0.02;
+        final surge = 3.0 * math.sin(2 * math.pi * tSec / periodSec);
+        return AccelerometerData(
+          timestamp: 100000 + i * 20,
+          x: surge,
+          y: 0.1,
+          z: -0.05,
+        );
+      });
+
+      final spm = StrokeRateCalculator.calculateSPM(data);
+      expect(spm, isNotNull);
+      expect(spm!, closeTo(spmTarget, 1.5));
     });
 
     test('Returns null when data has insufficient samples', () {

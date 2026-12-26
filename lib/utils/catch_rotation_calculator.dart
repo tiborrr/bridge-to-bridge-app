@@ -18,7 +18,7 @@ class GyroscopeData {
 class OrientationData {
   final int timestamp;
   final double pitch; // degrees
-  final double roll;  // degrees
+  final double roll; // degrees
 
   OrientationData({
     required this.timestamp,
@@ -36,54 +36,69 @@ class StrokeCycleData {
 
 class CatchRotationCalculator {
   static const double _alpha = 0.98; // Complementary filter constant
+  static const int _maxGyroSyncToleranceMs = 50;
 
-  /// Calculates the rotation (pitch/roll) of the paddle at the moment of each stroke catch and finish.
-  /// Requires synchronized lists of [accelData] and [gyroData].
+  /// Calculates the rotation (pitch/roll) of the oar at the moment of each stroke catch and finish.
+  ///
+  /// Uses nearest-timestamp alignment (within [_maxGyroSyncToleranceMs]) so independent hardware
+  /// accelerometer and gyroscope streams fuse reliably. Catch peaks are detected on the
+  /// gravity-removed linear surge signal (using [linearAccelData] when supplied, or mean-subtracted
+  /// 3D acceleration vector magnitude otherwise) with an adaptive threshold so smooth horizontal
+  /// boat surges (~2–3.5 m/s²) are always detected without being masked by the 9.81 m/s² gravity vector.
   static List<StrokeCycleData> calculateStrokes(
     List<AccelerometerData> accelData,
     List<GyroscopeData> gyroData,
-    double expectedSpm,
-  ) {
+    double expectedSpm, {
+    List<AccelerometerData>? linearAccelData,
+  }) {
     if (accelData.isEmpty || gyroData.isEmpty || expectedSpm <= 0) {
       return [];
     }
 
-    // 1. Sync data arrays by timestamp
-    // Assuming they are sampled at similar rates, we will align them.
-    List<OrientationData> orientations = [];
+    // 1. Align gravity-included accelerometer and gyroscope streams using two-pointer matching.
+    final orientations = <OrientationData>[];
     double currentPitch = 0.0;
     double currentRoll = 0.0;
     int lastTime = accelData.first.timestamp;
+    bool hasInitialized = false;
 
-    Map<int, GyroscopeData> gyroMap = {
-      for (var g in gyroData) g.timestamp: g
-    };
+    final alignedAccel = <AccelerometerData>[];
+    final alignedTimes = <int>[];
 
-    List<double> accelMags = [];
-    List<int> accelTimes = [];
+    int gyroIdx = 0;
+    final gyroLen = gyroData.length;
 
-    for (var a in accelData) {
-      // Find closest gyro data, or exact match
-      // For simplicity, we just look up the exact timestamp or skip if not perfectly synced.
-      // In a real app, you might interpolate or find nearest.
-      var g = gyroMap[a.timestamp];
-      if (g == null) continue;
+    for (final a in accelData) {
+      while (gyroIdx + 1 < gyroLen &&
+          (gyroData[gyroIdx + 1].timestamp - a.timestamp).abs() <=
+              (gyroData[gyroIdx].timestamp - a.timestamp).abs()) {
+        gyroIdx++;
+      }
 
-      double dt = (a.timestamp - lastTime) / 1000.0; // seconds
-      if (dt <= 0 || dt > 0.5) dt = 0.01; // fallback for first sample or big gaps
+      final g = gyroData[gyroIdx];
+      if ((g.timestamp - a.timestamp).abs() > _maxGyroSyncToleranceMs) {
+        continue;
+      }
+
+      double dt = (a.timestamp - lastTime) / 1000.0;
+      if (dt <= 0 || dt > 0.5) dt = 0.01;
       lastTime = a.timestamp;
 
-      // Accel based angles (in degrees)
-      double accelPitch = atan2(a.y, sqrt(a.x * a.x + a.z * a.z)) * 180 / pi;
-      double accelRoll = atan2(-a.x, a.z) * 180 / pi;
+      // Accel-based gravity tilt angles (in degrees)
+      final accelPitch = atan2(a.y, sqrt(a.x * a.x + a.z * a.z)) * 180 / pi;
+      final accelRoll = atan2(-a.x, a.z) * 180 / pi;
 
-      // Integrate gyro (rad/s to degrees)
-      double gyroPitchDelta = g.x * (180 / pi) * dt;
-      double gyroRollDelta = g.y * (180 / pi) * dt;
+      if (!hasInitialized) {
+        currentPitch = accelPitch;
+        currentRoll = accelRoll;
+        hasInitialized = true;
+      } else {
+        final gyroPitchDelta = g.x * (180 / pi) * dt;
+        final gyroRollDelta = g.y * (180 / pi) * dt;
 
-      // Complementary Filter
-      currentPitch = _alpha * (currentPitch + gyroPitchDelta) + (1.0 - _alpha) * accelPitch;
-      currentRoll = _alpha * (currentRoll + gyroRollDelta) + (1.0 - _alpha) * accelRoll;
+        currentPitch = _alpha * (currentPitch + gyroPitchDelta) + (1.0 - _alpha) * accelPitch;
+        currentRoll = _alpha * (currentRoll + gyroRollDelta) + (1.0 - _alpha) * accelRoll;
+      }
 
       orientations.add(OrientationData(
         timestamp: a.timestamp,
@@ -91,28 +106,38 @@ class CatchRotationCalculator {
         roll: currentRoll,
       ));
 
-      accelMags.add(a.magnitude);
-      accelTimes.add(a.timestamp);
+      alignedAccel.add(a);
+      alignedTimes.add(a.timestamp);
     }
 
-    if (accelMags.isEmpty) return [];
+    if (alignedAccel.isEmpty) return [];
 
-    // 2. Detect Catch Peaks
-    double periodMs = (60.0 / expectedSpm) * 1000.0;
-    double minPeakDistanceMs = periodMs * 0.7; // 70% of stroke period
-    double meanMag = accelMags.reduce((a, b) => a + b) / accelMags.length;
-    List<double> centered = accelMags.map((m) => m - meanMag).toList();
+    // 2. Build gravity-free surge signal aligned with [orientations] for catch peak detection.
+    final bool hasLinear = linearAccelData != null && linearAccelData.length >= 10;
+    final surgeSignal = _buildSurgeSignal(alignedAccel, linearAccelData);
+    final meanSurge = surgeSignal.reduce((a, b) => a + b) / surgeSignal.length;
+    final centered = surgeSignal.map((m) => m - meanSurge).toList();
+    final variance = centered.fold(0.0, (s, v) => s + v * v) / centered.length;
+    final stdDev = sqrt(variance);
 
-    List<int> catchIndices = [];
+    // Adaptive threshold: detects smooth 2.5-3.5 m/s² boat surges on linear accel,
+    // while keeping strong peak discrimination on raw gravity-included IMU recordings.
+    final threshold = hasLinear ? max(0.65, 0.55 * stdDev) : max(1.8, 0.85 * stdDev);
+
+    // 3. Detect Catch Peaks
+    final periodMs = (60.0 / expectedSpm) * 1000.0;
+    final minPeakDistanceMs = periodMs * 0.7;
+
+    final catchIndices = <int>[];
     int lastPeakTime = -minPeakDistanceMs.toInt();
-    double threshold = 2.0; // Minimal acceleration delta for a stroke
 
     for (int i = 1; i < centered.length - 1; i++) {
-      if (centered[i] > threshold && centered[i] > centered[i - 1] && centered[i] > centered[i + 1]) {
-        if (accelTimes[i] - lastPeakTime >= minPeakDistanceMs) {
-          // Verify it's a local maximum in a small window
+      if (centered[i] > threshold &&
+          centered[i] > centered[i - 1] &&
+          centered[i] > centered[i + 1]) {
+        if (alignedTimes[i] - lastPeakTime >= minPeakDistanceMs) {
           bool isMax = true;
-          int window = 10;
+          const int window = 10;
           for (int j = max(0, i - window); j < min(centered.length, i + window); j++) {
             if (centered[j] > centered[i]) {
               isMax = false;
@@ -122,33 +147,35 @@ class CatchRotationCalculator {
 
           if (isMax) {
             catchIndices.add(i);
-            lastPeakTime = accelTimes[i];
+            lastPeakTime = alignedTimes[i];
           }
         }
       }
     }
 
-    List<StrokeCycleData> strokes = [];
+    // 4. Locate mount-orientation-agnostic Finish (pickOut): largest pitch excursion from catch pitch
+    // within the first 70% of the stroke cycle.
+    final strokes = <StrokeCycleData>[];
     for (int i = 0; i < catchIndices.length; i++) {
-      int catchIdx = catchIndices[i];
-      int nextCatchIdx = (i < catchIndices.length - 1) ? catchIndices[i + 1] : orientations.length - 1;
-      
-      // Look for the pick out (finish) between this catch and the next catch.
-      // Usually, the finish is the point of minimum (or maximum, depending on mount) pitch.
-      // We assume it occurs in the first 70% of the period between catches.
+      final catchIdx = catchIndices[i];
+      final nextCatchIdx =
+          (i < catchIndices.length - 1) ? catchIndices[i + 1] : orientations.length - 1;
+
       int searchEndIdx = catchIdx + ((nextCatchIdx - catchIdx) * 0.7).toInt();
       if (searchEndIdx >= orientations.length) searchEndIdx = orientations.length - 1;
-      
+
       int pickOutIdx = catchIdx;
-      double minPitch = orientations[catchIdx].pitch;
-      
+      final catchPitch = orientations[catchIdx].pitch;
+      double maxPitchDelta = 0.0;
+
       for (int j = catchIdx + 1; j <= searchEndIdx; j++) {
-        if (orientations[j].pitch < minPitch) {
-          minPitch = orientations[j].pitch;
+        final delta = (orientations[j].pitch - catchPitch).abs();
+        if (delta > maxPitchDelta) {
+          maxPitchDelta = delta;
           pickOutIdx = j;
         }
       }
-      
+
       strokes.add(StrokeCycleData(
         pickIn: orientations[catchIdx],
         pickOut: pickOutIdx > catchIdx ? orientations[pickOutIdx] : null,
@@ -156,5 +183,62 @@ class CatchRotationCalculator {
     }
 
     return strokes;
+  }
+
+  /// Extracts a gravity-free surge intensity series aligned 1:1 with [alignedAccel].
+  static List<double> _buildSurgeSignal(
+    List<AccelerometerData> alignedAccel,
+    List<AccelerometerData>? linearAccelData,
+  ) {
+    if (linearAccelData != null && linearAccelData.length >= 10) {
+      // Pick dominant signed linear axis to avoid 2x peaks from rectified drive/recovery surges.
+      final n = linearAccelData.length;
+      double sx = 0, sy = 0, sz = 0;
+      for (final d in linearAccelData) {
+        sx += d.x;
+        sy += d.y;
+        sz += d.z;
+      }
+      final mx = sx / n, my = sy / n, mz = sz / n;
+      double vx = 0, vy = 0, vz = 0;
+      for (final d in linearAccelData) {
+        vx += (d.x - mx) * (d.x - mx);
+        vy += (d.y - my) * (d.y - my);
+        vz += (d.z - mz) * (d.z - mz);
+      }
+      final int axis = (vx >= vy && vx >= vz) ? 0 : (vy >= vz ? 1 : 2);
+
+      // Two-pointer nearest-neighbor lookup into linear (gravity-removed) acceleration stream
+      final out = List<double>.filled(alignedAccel.length, 0.0);
+      int linIdx = 0;
+      final linLen = linearAccelData.length;
+      final mean = axis == 0 ? mx : (axis == 1 ? my : mz);
+      double minCentered = 0.0;
+      double maxCentered = 0.0;
+      for (int i = 0; i < alignedAccel.length; i++) {
+        final t = alignedAccel[i].timestamp;
+        while (linIdx + 1 < linLen &&
+            (linearAccelData[linIdx + 1].timestamp - t).abs() <=
+                (linearAccelData[linIdx].timestamp - t).abs()) {
+          linIdx++;
+        }
+        final sample = linearAccelData[linIdx];
+        final v = (axis == 0 ? sample.x : (axis == 1 ? sample.y : sample.z)) - mean;
+        out[i] = v;
+        if (v < minCentered) minCentered = v;
+        if (v > maxCentered) maxCentered = v;
+      }
+      // Make catch polarity invariant to 180-degree horizontal phone mounts:
+      // if sharper drive surge points negative, invert so catch peaks are positive.
+      if (minCentered.abs() > maxCentered.abs()) {
+        for (int i = 0; i < out.length; i++) {
+          out[i] = -out[i];
+        }
+      }
+      return out;
+    }
+
+    // Fallback (e.g. raw CSV): use raw vector magnitude (rotation-invariant on oar-mounted IMU).
+    return alignedAccel.map((a) => a.magnitude).toList();
   }
 }
