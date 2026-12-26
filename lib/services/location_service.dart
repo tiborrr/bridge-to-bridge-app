@@ -11,13 +11,28 @@ enum RaceState {
   finished,
 }
 
+enum GpsStatus {
+  unknown,
+  disabled,
+  permissionDenied,
+  permissionDeniedForever,
+  acquiring,
+  locked,
+  simulated,
+}
+
 abstract class LocationClient {
   Future<bool> isLocationServiceEnabled();
   Future<LocationPermission> checkPermission();
   Future<LocationPermission> requestPermission();
   Future<Position?> getCurrentPosition({LocationSettings? locationSettings});
   Stream<Position> getPositionStream({LocationSettings? locationSettings});
-  double distanceBetween(double startLatitude, double startLongitude, double endLatitude, double endLongitude);
+  double distanceBetween(
+    double startLatitude,
+    double startLongitude,
+    double endLatitude,
+    double endLongitude,
+  );
 }
 
 class GeolocatorLocationClient implements LocationClient {
@@ -68,10 +83,16 @@ class LocationService extends ChangeNotifier {
   double get currentHeading => _lastPosition?.heading ?? 0.0;
   double get currentSpeedKmh =>
       (_lastPosition != null && _lastPosition!.speed > 0) ? _lastPosition!.speed * 3.6 : 0.0;
+  double? get gpsAccuracyMeters => _lastPosition?.accuracy;
+
+  GpsStatus _gpsStatus = GpsStatus.unknown;
+  GpsStatus get gpsStatus => _gpsStatus;
+  String? _gpsErrorMessage;
+  String? get gpsErrorMessage => _gpsErrorMessage;
 
   RaceState currentState = RaceState.waiting;
   Trajectory? currentTrajectory;
-  
+
   final _raceStateController = StreamController<RaceState>.broadcast();
   Stream<RaceState> get raceStateStream => _raceStateController.stream;
 
@@ -81,8 +102,20 @@ class LocationService extends ChangeNotifier {
   StreamSubscription<Position>? _positionSubscription;
   List<Trajectory> activeTrajectories = [];
 
+  void _setGpsStatus(GpsStatus status, [String? errorMessage]) {
+    _gpsStatus = status;
+    _gpsErrorMessage = errorMessage;
+    notifyListeners();
+  }
+
   void setLocationClient(LocationClient client) {
     _locationClient = client;
+    if (client is GpxReplayLocationClient) {
+      _gpsStatus = GpsStatus.simulated;
+      _gpsErrorMessage = null;
+    } else {
+      _gpsStatus = GpsStatus.unknown;
+    }
     if (_positionSubscription != null && activeTrajectories.isNotEmpty) {
       final trajectories = List<Trajectory>.from(activeTrajectories);
       _positionSubscription?.cancel();
@@ -126,17 +159,42 @@ class LocationService extends ChangeNotifier {
     );
   }
 
-  Future<void> fetchCurrentLocation() async {
-    bool serviceEnabled = await _locationClient.isLocationServiceEnabled();
-    if (!serviceEnabled) return;
+  Future<bool> _ensureLocationReady() async {
+    if (isSimulationMode) {
+      _setGpsStatus(GpsStatus.simulated);
+      return true;
+    }
 
-    LocationPermission permission = await _locationClient.checkPermission();
+    final serviceEnabled = await _locationClient.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      _setGpsStatus(GpsStatus.disabled, 'Locatievoorzieningen (GPS) staan uit.');
+      return false;
+    }
+
+    var permission = await _locationClient.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await _locationClient.requestPermission();
-      if (permission == LocationPermission.denied) return;
+      if (permission == LocationPermission.denied) {
+        _setGpsStatus(GpsStatus.permissionDenied, 'Locatietoestemming geweigerd.');
+        return false;
+      }
     }
-    
-    if (permission == LocationPermission.deniedForever) return;
+
+    if (permission == LocationPermission.deniedForever) {
+      _setGpsStatus(
+        GpsStatus.permissionDeniedForever,
+        'Locatietoestemming permanent geweigerd. Schakel dit in via Instellingen.',
+      );
+      return false;
+    }
+
+    _setGpsStatus(GpsStatus.acquiring);
+    return true;
+  }
+
+  Future<void> fetchCurrentLocation() async {
+    final ready = await _ensureLocationReady();
+    if (!ready) return;
 
     try {
       final position = await _locationClient.getCurrentPosition(
@@ -145,6 +203,8 @@ class LocationService extends ChangeNotifier {
       if (position != null) {
         _lastPosition = position;
         _previousLocation = PointLatLng(position.latitude, position.longitude);
+        _gpsStatus = isSimulationMode ? GpsStatus.simulated : GpsStatus.locked;
+        _gpsErrorMessage = null;
         notifyListeners();
       }
     } catch (_) {}
@@ -152,41 +212,76 @@ class LocationService extends ChangeNotifier {
 
   Future<void> startTracking(List<Trajectory> trajectories) async {
     activeTrajectories = trajectories;
-    bool serviceEnabled = await _locationClient.isLocationServiceEnabled();
-    if (!serviceEnabled) return;
+    await _positionSubscription?.cancel();
+    _positionSubscription = null;
 
-    LocationPermission permission = await _locationClient.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await _locationClient.requestPermission();
-      if (permission == LocationPermission.denied) return;
-    }
-    
-    if (permission == LocationPermission.deniedForever) return;
+    final ready = await _ensureLocationReady();
+    if (!ready) return;
 
-    _positionSubscription = _locationClient.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 5,
-      ),
-    ).listen((Position position) {
-      _lastPosition = position;
-      final currentLocation = PointLatLng(position.latitude, position.longitude);
+    _positionSubscription = _locationClient
+        .getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.bestForNavigation,
+            distanceFilter: 3,
+          ),
+        )
+        .listen(
+      (Position position) {
+        _lastPosition = position;
+        _gpsStatus = isSimulationMode ? GpsStatus.simulated : GpsStatus.locked;
+        _gpsErrorMessage = null;
+        final currentLocation = PointLatLng(position.latitude, position.longitude);
 
-      if (currentState == RaceState.waiting || currentState == RaceState.racing) {
-        _updateDistanceToTarget(currentLocation);
-      }
-
-      if (_previousLocation != null && position.speed > 0.5) {
-        if (currentState == RaceState.waiting) {
-          _checkForStartCrossing(currentLocation);
-        } else if (currentState == RaceState.racing && currentTrajectory != null) {
-          _checkForFinishCrossing(currentLocation);
+        if (currentState == RaceState.waiting || currentState == RaceState.racing) {
+          _updateDistanceToTarget(currentLocation);
         }
-      }
-      
-      _previousLocation = currentLocation;
-      notifyListeners();
-    });
+
+        if (_previousLocation != null && position.speed > 0.5) {
+          if (currentState == RaceState.waiting) {
+            _checkForStartCrossing(currentLocation);
+          } else if (currentState == RaceState.racing && currentTrajectory != null) {
+            _checkForFinishCrossing(currentLocation);
+          }
+        }
+
+        _previousLocation = currentLocation;
+        notifyListeners();
+      },
+      onError: (Object err) {
+        _setGpsStatus(GpsStatus.acquiring, 'GPS signaal verstoord: $err');
+      },
+    );
+  }
+
+  /// Manually starts the race (useful when GPS start bridge crossing isn't desired
+  /// or for free training sessions).
+  void manualStart(Trajectory trajectory) {
+    if (currentState == RaceState.racing) return;
+    currentTrajectory = trajectory;
+    currentState = RaceState.racing;
+    _raceStateController.add(RaceState.racing);
+    if (_previousLocation != null) {
+      _updateDistanceToTarget(_previousLocation!);
+    }
+    notifyListeners();
+  }
+
+  /// Manually finishes an active race.
+  void manualFinish() {
+    if (currentState != RaceState.racing) return;
+    currentState = RaceState.finished;
+    _raceStateController.add(RaceState.finished);
+    notifyListeners();
+  }
+
+  /// Resets the race back to waiting (e.g. when replaying GPX from start or starting a new run).
+  void resetRaceState() {
+    currentState = RaceState.waiting;
+    currentTrajectory = null;
+    _previousLocation = null;
+    _raceStateController.add(RaceState.waiting);
+    _distanceTargetController.add(null);
+    notifyListeners();
   }
 
   void stopTracking() {
@@ -197,6 +292,12 @@ class LocationService extends ChangeNotifier {
     currentState = RaceState.waiting;
     currentTrajectory = null;
     activeTrajectories = [];
+    if (!_raceStateController.isClosed) {
+      _raceStateController.add(RaceState.waiting);
+    }
+    if (!_distanceTargetController.isClosed) {
+      _distanceTargetController.add(null);
+    }
     notifyListeners();
   }
 
@@ -219,29 +320,35 @@ class LocationService extends ChangeNotifier {
       }
 
       double minDistance = double.infinity;
-      for (var trajectory in activeTrajectories) {
+      for (final trajectory in activeTrajectories) {
         final startCenterLat = (trajectory.startNorthLat + trajectory.startSouthLat) / 2;
         final startCenterLng = (trajectory.startNorthLng + trajectory.startSouthLng) / 2;
-        
+
         final distance = _locationClient.distanceBetween(
-          currentLocation.latitude, currentLocation.longitude,
-          startCenterLat, startCenterLng,
+          currentLocation.latitude,
+          currentLocation.longitude,
+          startCenterLat,
+          startCenterLng,
         );
-        
+
         if (distance < minDistance) {
           minDistance = distance;
         }
       }
       _distanceTargetController.add(minDistance);
     } else if (currentState == RaceState.racing && currentTrajectory != null) {
-      final finishCenterLat = (currentTrajectory!.finishNorthLat + currentTrajectory!.finishSouthLat) / 2;
-      final finishCenterLng = (currentTrajectory!.finishNorthLng + currentTrajectory!.finishSouthLng) / 2;
-      
+      final finishCenterLat =
+          (currentTrajectory!.finishNorthLat + currentTrajectory!.finishSouthLat) / 2;
+      final finishCenterLng =
+          (currentTrajectory!.finishNorthLng + currentTrajectory!.finishSouthLng) / 2;
+
       final distance = _locationClient.distanceBetween(
-        currentLocation.latitude, currentLocation.longitude,
-        finishCenterLat, finishCenterLng,
+        currentLocation.latitude,
+        currentLocation.longitude,
+        finishCenterLat,
+        finishCenterLng,
       );
-      
+
       _distanceTargetController.add(distance);
     } else {
       _distanceTargetController.add(null);
@@ -250,8 +357,8 @@ class LocationService extends ChangeNotifier {
 
   void _checkForStartCrossing(PointLatLng currentLocation) {
     if (_previousLocation == null) return;
-    
-    for (var trajectory in activeTrajectories) {
+
+    for (final trajectory in activeTrajectories) {
       final started = GeofenceCalculator.hasValidCrossing(
         boundary: LineSegment(
           PointLatLng(trajectory.startNorthLat, trajectory.startNorthLng),
@@ -273,7 +380,7 @@ class LocationService extends ChangeNotifier {
 
   void _checkForFinishCrossing(PointLatLng currentLocation) {
     if (_previousLocation == null || currentTrajectory == null) return;
-    
+
     final finished = GeofenceCalculator.hasValidCrossing(
       boundary: LineSegment(
         PointLatLng(currentTrajectory!.finishNorthLat, currentTrajectory!.finishNorthLng),
@@ -282,7 +389,7 @@ class LocationService extends ChangeNotifier {
       path: LineSegment(_previousLocation!, currentLocation),
       expectedBearing: currentTrajectory!.finishDirectionBearing,
     );
-    
+
     if (finished) {
       currentState = RaceState.finished;
       _raceStateController.add(RaceState.finished);

@@ -30,6 +30,7 @@ import 'package:bridge_to_bridge_app/screens/trajectories_screen.dart';
 import 'package:bridge_to_bridge_app/services/api_service.dart';
 import 'package:bridge_to_bridge_app/services/data_recording_service.dart';
 import 'package:bridge_to_bridge_app/services/location_service.dart';
+import 'package:bridge_to_bridge_app/services/user_preferences_service.dart';
 import 'package:bridge_to_bridge_app/services/websocket_service.dart';
 import 'package:bridge_to_bridge_app/theme.dart';
 import 'package:bridge_to_bridge_app/usecases/analyze_telemetry_usecase.dart';
@@ -40,6 +41,11 @@ class _MockApiService extends Mock implements ApiService {}
 class _MockTelemetryRepository extends Mock implements TelemetryRepository {}
 
 class _MockTrajectoryRepository extends Mock implements TrajectoryRepository {}
+
+class _FakeUserPreferencesService extends UserPreferencesService {
+  @override
+  Future<SavedRowingSetup> load() async => const SavedRowingSetup();
+}
 
 class _FakeLocationClient implements LocationClient {
   final StreamController<Position> positionController =
@@ -138,87 +144,180 @@ final _sampleLiveTelemetry = LiveTelemetry(
 
 final _sampleTeamData = TeamData(
   strokeSpm: 31.0,
+  syncScore: 89,
+  activeRowers: 8,
   seatPrecisions: [
-    SeatPrecision(seat: 8, side: 'port', offsetMs: 0),
-    SeatPrecision(seat: 7, side: 'starboard', offsetMs: 30),
-    SeatPrecision(seat: 6, side: 'port', offsetMs: -120),
-    SeatPrecision(seat: 5, side: 'starboard', offsetMs: 240),
+    SeatPrecision(seat: 8, side: 'port', role: 'stroke', offsetMs: 0, spm: 31.0),
+    SeatPrecision(seat: 7, side: 'starboard', role: 'rower', offsetMs: 30, spm: 31.0),
+    SeatPrecision(seat: 6, side: 'port', role: 'rower', offsetMs: -115, spm: 30.8),
+    SeatPrecision(seat: 5, side: 'starboard', role: 'rower', offsetMs: 55, spm: 31.1),
+    SeatPrecision(seat: 4, side: 'port', role: 'rower', offsetMs: 185, spm: 30.5),
+    SeatPrecision(seat: 3, side: 'starboard', role: 'rower', offsetMs: -25, spm: 31.0),
+    SeatPrecision(seat: 2, side: 'port', role: 'rower', offsetMs: -65, spm: 30.9),
+    SeatPrecision(seat: 1, side: 'starboard', role: 'rower', offsetMs: 40, spm: 31.0),
   ],
+);
+
+final _sampleBenchmark = TrajectoryBenchmark(
+  trajectoryId: 'traj-deventer',
+  teamBestTimeSeconds: 272.0,
+  teamBestSpeedKmh: 13.6,
+  teamBestTeamName: 'Tyr',
+  courseRecordTimeSeconds: 264.0,
+  courseRecordSpeedKmh: 14.0,
+  courseRecordTeamName: 'De IJsselmeesters',
+  courseRecordBoatType: 'Kuikensloep',
 );
 
 final _sampleHistory = [
   HistorySession(
     id: 'run-1',
     date: DateTime.utc(2026, 6, 14, 10, 0),
-    segmentName: 'Wilh.brug - Spoorbrug',
-    timeStr: '04:32',
+    segmentName: 'Deventer Brug tot Brug',
+    trajectoryId: 'traj-deventer',
+    teamId: 'team-2',
+    teamName: 'Tyr',
+    boatType: 'Stokvisvaarder',
+    timeStr: '04:32.4',
+    totalTimeSeconds: 272.4,
     averageSpeedKmh: 13.6,
     averageStrokeRate: 31,
+    syncScore: 91,
+    windConditions: 'ZW 3 Bft',
+    weatherConditions: 'Zonnig',
+    isPersonalBest: true,
   ),
   HistorySession(
     id: 'run-2',
     date: DateTime.utc(2026, 6, 10, 19, 15),
-    segmentName: 'Wilh.brug - Spoorbrug',
-    timeStr: '04:41',
+    segmentName: 'Deventer Brug tot Brug',
+    trajectoryId: 'traj-deventer',
+    teamId: 'team-2',
+    teamName: 'Tyr',
+    boatType: 'Stokvisvaarder',
+    timeStr: '04:41.0',
+    totalTimeSeconds: 281.0,
     averageSpeedKmh: 13.1,
     averageStrokeRate: 29,
+    syncScore: 86,
+    windConditions: 'W 4 Bft',
+    weatherConditions: 'Halfbewolkt',
   ),
   HistorySession(
     id: 'run-3',
     date: DateTime.utc(2026, 6, 4, 18, 30),
     segmentName: 'IJssel Sprint 2km',
-    timeStr: '09:12',
+    trajectoryId: 'traj-sprint',
+    teamId: 'team-6',
+    teamName: 'Freya',
+    boatType: 'Kuikensloep',
+    timeStr: '09:12.2',
+    totalTimeSeconds: 552.2,
     averageSpeedKmh: 12.8,
     averageStrokeRate: 28,
+    syncScore: 88,
+    isPersonalBest: true,
   ),
 ];
 
 final _sampleLeaderboard = [
   LeaderboardEntry(
     position: 1,
-    team: TeamInfo(id: 'team-1', name: 'De IJsselmeesters', boatType: '8+'),
+    team: TeamInfo(id: 'team-1', name: 'De IJsselmeesters', boatType: 'Kuikensloep'),
     windConditions: 'ZW 3 Bft',
     weatherConditions: 'Zonnig',
-    timeStr: '04:24',
+    timeStr: '04:24.0',
+    isMyTeam: false,
+    averageSpeedKmh: 14.0,
+    averageStrokeRate: 32,
+    date: DateTime.utc(2026, 6, 12),
+    totalTimeSeconds: 264.0,
+    deltaSeconds: 0.0,
   ),
   LeaderboardEntry(
     position: 2,
     team: TeamInfo(
       id: 'team-2',
-      name: 'Tyr (Stokvisvaarder) (Jij)',
-      boatType: '8+',
+      name: 'Tyr',
+      boatType: 'Stokvisvaarder',
     ),
     windConditions: 'ZW 3 Bft',
     weatherConditions: 'Zonnig',
-    timeStr: '04:32',
+    timeStr: '04:32.4',
+    isMyTeam: true,
+    averageSpeedKmh: 13.6,
+    averageStrokeRate: 31,
+    date: DateTime.utc(2026, 6, 14),
+    totalTimeSeconds: 272.4,
+    deltaSeconds: 8.4,
   ),
   LeaderboardEntry(
     position: 3,
-    team: TeamInfo(id: 'team-3', name: 'Hanzesloep', boatType: '8+'),
+    team: TeamInfo(id: 'team-3', name: 'Hanzesloep', boatType: 'Stokvisvaarder'),
     windConditions: 'W 2 Bft',
     weatherConditions: 'Halfbewolkt',
-    timeStr: '04:39',
+    timeStr: '04:39.1',
+    isMyTeam: false,
+    averageSpeedKmh: 13.2,
+    averageStrokeRate: 29,
+    date: DateTime.utc(2026, 6, 11),
+    totalTimeSeconds: 279.1,
+    deltaSeconds: 15.1,
   ),
   LeaderboardEntry(
     position: 4,
-    team: TeamInfo(id: 'team-4', name: 'Deventer Kracht', boatType: '4+'),
+    team: TeamInfo(id: 'team-4', name: 'Deventer Kracht', boatType: 'Whaler'),
     windConditions: 'NW 4 Bft',
     weatherConditions: 'Bewolkt',
-    timeStr: '04:51',
-  ),
-  LeaderboardEntry(
-    position: 5,
-    team: TeamInfo(id: 'team-5', name: 'Rivierwind', boatType: '4+'),
-    windConditions: 'ZW 2 Bft',
-    weatherConditions: 'Helder',
-    timeStr: '05:03',
+    timeStr: '04:51.0',
+    isMyTeam: false,
+    averageSpeedKmh: 12.6,
+    averageStrokeRate: 28,
+    date: DateTime.utc(2026, 6, 9),
+    totalTimeSeconds: 291.0,
+    deltaSeconds: 27.0,
   ),
 ];
 
 final _sampleTeams = [
-  TeamModel(id: 'team-2', name: 'Tyr (Stokvisvaarder)', boatType: '8+'),
-  TeamModel(id: 'team-6', name: 'IJsselracers Mix', boatType: '4+'),
+  TeamModel(id: 'team-2', name: 'Tyr', boatType: 'Stokvisvaarder', myRole: 'leader', memberCount: 4),
+  TeamModel(id: 'team-6', name: 'Freya', boatType: 'Kuikensloep', myRole: 'member', memberCount: 2),
 ];
+
+final _sampleRoster = TeamRoster(
+  teamId: 'team-2',
+  members: const [
+    TeamMemberModel(
+      userId: 'user-1',
+      name: 'Tibor',
+      email: 'tibor@brug-tot-brug.nl',
+      role: 'leader',
+      preferredPositions: ['Stuur / Coach', 'Slag'],
+    ),
+    TeamMemberModel(
+      userId: 'user-2',
+      name: 'Bram de Vries',
+      email: 'bram@ijssel.nl',
+      role: 'member',
+      preferredPositions: ['Slag', 'Bakboord'],
+    ),
+    TeamMemberModel(
+      userId: 'user-3',
+      name: 'Sanne Bakker',
+      email: 'sanne@ijssel.nl',
+      role: 'member',
+      preferredPositions: ['Stuurboord'],
+    ),
+  ],
+  pendingInvites: [
+    TeamInviteModel(
+      id: 'inv-1',
+      email: 'nieuw.lid@ijssel.nl',
+      role: 'member',
+      invitedAt: DateTime.utc(2026, 6, 13),
+    ),
+  ],
+);
 
 final _sampleProfile = UserProfile(
   id: 'user-1',
@@ -288,6 +387,7 @@ void main() {
 
   _MockApiService buildApiService() {
     final api = _MockApiService();
+    when(() => api.isDemoMode).thenReturn(false);
     when(() => api.initAuth()).thenAnswer((_) async => false);
     when(
       () => api.fetchTrajectories(),
@@ -299,10 +399,20 @@ void main() {
       () => api.fetchMyTeams(),
     ).thenAnswer((_) async => Success(_sampleTeams));
     when(
-      () => api.fetchHistory(),
+      () => api.fetchTeamRoster(any()),
+    ).thenAnswer((_) async => Success(_sampleRoster));
+    when(
+      () => api.fetchHistory(
+        teamId: any(named: 'teamId'),
+        trajectoryId: any(named: 'trajectoryId'),
+        scope: any(named: 'scope'),
+      ),
     ).thenAnswer((_) async => Success(_sampleHistory));
     when(
-      () => api.fetchLeaderboard(trajectoryId: any(named: 'trajectoryId')),
+      () => api.fetchLeaderboard(
+        trajectoryId: any(named: 'trajectoryId'),
+        boatType: any(named: 'boatType'),
+      ),
     ).thenAnswer((_) async => Success(_sampleLeaderboard));
     when(
       () => api.fetchLiveDashboard(),
@@ -314,18 +424,39 @@ void main() {
     StreamController<TeamData> teamDataController,
   ) {
     final repo = _MockTelemetryRepository();
+    when(() => repo.isDemoMode).thenReturn(false);
+    when(() => repo.dataVersion).thenReturn(ValueNotifier<int>(0));
+    when(() => repo.loadPendingUploads()).thenAnswer((_) async => []);
+    when(() => repo.flushPendingUploads()).thenAnswer((_) async => 0);
     when(
       () => repo.getLiveDashboard(),
     ).thenAnswer((_) async => Success(_sampleLiveTelemetry));
     when(
-      () => repo.getHistory(),
+      () => repo.getTrajectoryBenchmark(
+        any(),
+        teamId: any(named: 'teamId'),
+      ),
+    ).thenAnswer((_) async => Success(_sampleBenchmark));
+    when(
+      () => repo.getHistory(
+        teamId: any(named: 'teamId'),
+        trajectoryId: any(named: 'trajectoryId'),
+        scope: any(named: 'scope'),
+      ),
     ).thenAnswer((_) async => Success(_sampleHistory));
     when(
-      () => repo.getLeaderboard(trajectoryId: any(named: 'trajectoryId')),
+      () => repo.getLeaderboard(
+        trajectoryId: any(named: 'trajectoryId'),
+        boatType: any(named: 'boatType'),
+      ),
     ).thenAnswer((_) async => Success(_sampleLeaderboard));
     when(() => repo.connectToTeam(any())).thenReturn(null);
     when(() => repo.disconnectTeam()).thenReturn(null);
     when(() => repo.sendTelemetry(any())).thenReturn(null);
+    when(() => repo.connectionState).thenReturn(WsConnectionState.connected);
+    when(
+      () => repo.connectionStateStream,
+    ).thenAnswer((_) => Stream.value(WsConnectionState.connected));
     when(
       () => repo.teamDataStream,
     ).thenAnswer((_) => teamDataController.stream);
@@ -351,6 +482,7 @@ void main() {
     return MultiProvider(
       providers: [
         Provider<ApiService>.value(value: apiService),
+        Provider<UserPreferencesService>(create: (_) => _FakeUserPreferencesService()),
         ChangeNotifierProvider<LocationService>.value(value: locationService),
         Provider<TelemetryRepository>.value(value: telemetryRepo),
         Provider<TrajectoryRepository>.value(value: trajectoryRepo),
@@ -416,6 +548,10 @@ void main() {
     required StreamController<UserAccelerometerEvent> accelController,
     required StreamController<GyroscopeEvent> gyroController,
     required StreamController<TeamData> teamDataController,
+    bool isSteer = true,
+    int? seatNumber,
+    String? side,
+    bool isStroke = false,
   }) async {
     await locationService.fetchCurrentLocation();
     final provider = LiveRaceProvider(
@@ -424,8 +560,11 @@ void main() {
       AnalyzeTelemetryUseCase(),
       recordingService,
       _deventerTrajectory,
-      seatNumber: 8,
-      side: 'port',
+      selectedTeam: _sampleTeams.first,
+      isSteer: isSteer,
+      seatNumber: seatNumber,
+      side: side,
+      isStroke: isStroke,
       accelerometerStream: accelController.stream,
       gyroscopeStream: gyroController.stream,
       analysisInterval: null,
@@ -435,10 +574,13 @@ void main() {
     provider.raceState = RaceState.racing;
     provider.totalRaceDistance = 2250.0;
     provider.currentDistanceToTarget = 1215.0;
-    provider.currentMetrics = TelemetryAnalysisResult(
+    provider.elapsedDuration = const Duration(minutes: 2, seconds: 2, milliseconds: 400);
+    provider.benchmark = _sampleBenchmark;
+    provider.wsConnectionState = WsConnectionState.connected;
+    provider.currentMetrics = const TelemetryAnalysisResult(
       spm: 31.0,
-      pitch: 4.2,
-      roll: -1.6,
+      pitch: -28.0,
+      roll: 3.0,
     );
     provider.traveledPath.addAll(const [
       LatLng(52.2555, 6.1450),
@@ -505,7 +647,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Kies je Rol'), findsOneWidget);
+    expect(find.text('Kies je rol in de boot'), findsOneWidget);
     await capturePng(tester, boundary, '02_role_selection');
 
     locationService.dispose();
@@ -613,6 +755,66 @@ void main() {
     await teamData.close();
   });
 
+  testWidgets('03b_steer_live_finished', (tester) async {
+    configurePhoneViewport(tester);
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+      isSteer: true,
+    );
+    provider.raceState = RaceState.finished;
+    provider.saveStatus = SessionSaveStatus.saved;
+    provider.completedSummary = RaceSummary(
+      startTime: DateTime.utc(2026, 6, 14, 10, 0),
+      endTime: DateTime.utc(2026, 6, 14, 10, 4, 28),
+      totalSeconds: 268.4,
+      averageSpeedKmh: 13.8,
+      averageStrokeRate: 30.8,
+      averageSyncScore: 91,
+      deltaVsTargetSeconds: -3.6,
+      targetLabel: 'Team PR',
+      recordedSessionId: 'session_1234',
+      trackPoints: 140,
+    );
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: LiveRaceScreen(onStop: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('RUN VOLTOOID'), findsOneWidget);
+    await capturePng(tester, boundary, '03b_steer_live_finished');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
   testWidgets('05_rower_live', (tester) async {
     configurePhoneViewport(tester);
     final locationClient = _FakeLocationClient();
@@ -629,6 +831,10 @@ void main() {
       accelController: accel,
       gyroController: gyro,
       teamDataController: teamData,
+      isSteer: false,
+      seatNumber: 6,
+      side: 'port',
+      isStroke: false,
     );
     final boundary = GlobalKey();
 
@@ -647,9 +853,57 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('SPM'), findsOneWidget);
-    expect(find.text('PITCH'), findsOneWidget);
+    expect(find.text('SLAGTEMPO (SPM)'), findsOneWidget);
     await capturePng(tester, boundary, '05_rower_live');
+
+    provider.dispose();
+    locationService.dispose();
+    await locationClient.dispose();
+    await accel.close();
+    await gyro.close();
+    await teamData.close();
+  });
+
+  testWidgets('05b_rower_live_landscape', (tester) async {
+    configurePhoneViewport(tester, size: const Size(844, 390));
+    final locationClient = _FakeLocationClient();
+    final locationService = LocationService(locationClient: locationClient);
+    final teamData = StreamController<TeamData>.broadcast();
+    final telemetryRepo = buildTelemetryRepo(teamData);
+    final accel = StreamController<UserAccelerometerEvent>.broadcast();
+    final gyro = StreamController<GyroscopeEvent>.broadcast();
+    final provider = await createActiveRaceProvider(
+      telemetryRepo: telemetryRepo,
+      locationService: locationService,
+      locationClient: locationClient,
+      recordingService: DataRecordingService(),
+      accelController: accel,
+      gyroController: gyro,
+      teamDataController: teamData,
+      isSteer: false,
+      seatNumber: 6,
+      side: 'port',
+      isStroke: false,
+    );
+    final boundary = GlobalKey();
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          home: ChangeNotifierProvider<LiveRaceProvider>.value(
+            value: provider,
+            child: RowerLiveRaceScreen(onStop: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SLAGTEMPO (SPM)'), findsOneWidget);
+    await capturePng(tester, boundary, '05b_rower_live_landscape');
 
     provider.dispose();
     locationService.dispose();
@@ -748,8 +1002,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Mijn Team'), findsOneWidget);
-    expect(find.text('Tyr (Stokvisvaarder)'), findsOneWidget);
+    expect(find.text('Mijn Teams'), findsOneWidget);
+    expect(find.text('Tyr'), findsOneWidget);
     await capturePng(tester, boundary, '08_team_management');
 
     locationService.dispose();
@@ -812,7 +1066,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Welkom, Tibor!'), findsOneWidget);
+    expect(find.text('Tibor'), findsOneWidget);
     await capturePng(tester, boundary, '10_profile');
 
     locationService.dispose();

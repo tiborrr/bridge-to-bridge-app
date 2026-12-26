@@ -80,6 +80,28 @@ void main() {
       }
     });
 
+    test('Handles unsynchronized accel and gyro timestamps within tolerance', () {
+      // Simulate real-device streams where gyro timestamps lag accel by 6ms
+      final accel = <AccelerometerData>[];
+      final gyro = <GyroscopeData>[];
+      for (int i = 0; i < 400; i++) {
+        final t = 10000 + i * 20; // 50 Hz over 8 seconds (~4 strokes at 30 SPM)
+        final phase = (i * 20) % 2000;
+        final spike = phase == 220
+            ? 8.0
+            : (phase == 200 || phase == 240)
+                ? 4.0
+                : 0.0;
+        accel.add(AccelerometerData(timestamp: t, x: 0.5, y: 2.0 + spike, z: 9.5));
+        gyro.add(GyroscopeData(timestamp: t + 6, x: 0.1, y: 0.05, z: 0.0));
+      }
+
+      final strokes = CatchRotationCalculator.calculateStrokes(accel, gyro, 30.0);
+      expect(strokes, isNotEmpty);
+      expect(strokes.first.pickIn.pitch.isFinite, isTrue);
+      expect(strokes.first.pickIn.roll.isFinite, isTrue);
+    });
+
     test('Returns empty when data is empty', () {
       expect(CatchRotationCalculator.calculateStrokes([], [], 30.0), isEmpty);
     });

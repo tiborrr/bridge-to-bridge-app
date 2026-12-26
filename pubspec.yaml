@@ -30,6 +30,7 @@ dependencies:
   share_plus: ^13.2.0
   csv: ^8.1.0
   fixnum: ^1.1.1
+  wakelock_plus: ^1.8.0
 
 dev_dependencies:
   flutter_test:

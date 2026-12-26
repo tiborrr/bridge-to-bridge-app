@@ -9,6 +9,7 @@ import 'services/api_service.dart';
 import 'services/location_service.dart';
 import 'services/websocket_service.dart';
 import 'services/data_recording_service.dart';
+import 'services/user_preferences_service.dart';
 import 'repositories/trajectory_repository.dart';
 import 'repositories/telemetry_repository.dart';
 import 'widgets/gpx_simulation_controls.dart';
@@ -16,20 +17,29 @@ import 'router.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await dotenv.load(fileName: ".env");
+  try {
+    await dotenv.load(fileName: '.env');
+  } catch (_) {
+    // Allow app to launch cleanly even if .env is empty or omitted.
+  }
 
   runApp(
     MultiProvider(
       providers: [
         Provider<ApiService>(create: (_) => ApiService()),
+        Provider<UserPreferencesService>(create: (_) => UserPreferencesService()),
         ChangeNotifierProvider<LocationService>(create: (_) => LocationService()),
-        Provider<WebsocketService>(create: (_) => WebsocketService()),
+        Provider<WebsocketService>(
+          create: (_) => WebsocketService(),
+          dispose: (_, ws) => ws.dispose(),
+        ),
         Provider<DataRecordingService>(create: (_) => DataRecordingService()),
         ProxyProvider<ApiService, TrajectoryRepository>(
           update: (context, apiService, previous) => TrajectoryRepository(apiService),
         ),
         ProxyProvider2<ApiService, WebsocketService, TelemetryRepository>(
-          update: (context, apiService, websocketService, previous) => TelemetryRepository(apiService, websocketService),
+          update: (context, apiService, websocketService, previous) =>
+              TelemetryRepository(apiService, websocketService),
         ),
       ],
       child: const BridgeToBridgeApp(),
@@ -60,14 +70,18 @@ class MainNavigationScreen extends StatefulWidget {
 
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   late int _currentIndex;
+  late final Set<int> _visitedTabs;
   bool _hideNavBar = false;
 
   @override
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
+    _visitedTabs = {widget.initialIndex};
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<LocationService>().fetchCurrentLocation();
+      if (mounted) {
+        context.read<LocationService>().fetchCurrentLocation();
+      }
     });
   }
 
@@ -87,21 +101,32 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     final isSimulation = locationService.isSimulationMode;
 
     final List<Widget> screens = [
-      DashboardContainer(onHideNavBar: _toggleNavBar),
-      const HistoryScreen(),
-      const LeaderboardScreen(),
+      _visitedTabs.contains(0)
+          ? DashboardContainer(onHideNavBar: _toggleNavBar)
+          : const SizedBox.shrink(),
+      _visitedTabs.contains(1) ? const HistoryScreen() : const SizedBox.shrink(),
+      _visitedTabs.contains(2) ? const LeaderboardScreen() : const SizedBox.shrink(),
     ];
 
     return Scaffold(
       body: Stack(
         children: [
-          SelectionArea(child: screens[_currentIndex]),
-          if (isSimulation)
-            Positioned(
+          IndexedStack(
+            index: _currentIndex,
+            children: screens,
+          ),
+          // Only float GPX controls in MainNavigationScreen when on bottom-nav tabs;
+          // during live race (_hideNavBar == true), LiveRaceScreen / RowerLiveRaceScreen
+          // embed GpxSimulationControls inline so it never overlaps live telemetry.
+          if (isSimulation && !_hideNavBar)
+            const Positioned(
               left: 12,
               right: 12,
-              bottom: _hideNavBar ? 16 : 80,
-              child: const GpxSimulationControls(margin: EdgeInsets.zero),
+              bottom: 12,
+              child: GpxSimulationControls(
+                margin: EdgeInsets.zero,
+                initiallyCollapsed: false,
+              ),
             ),
         ],
       ),
@@ -112,6 +137,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               onDestinationSelected: (index) {
                 setState(() {
                   _currentIndex = index;
+                  _visitedTabs.add(index);
                 });
               },
               destinations: const [

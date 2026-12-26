@@ -10,7 +10,7 @@ class TelemetryAnalysisResult {
   final double? pickOutRoll;
   final int? pickOutTimeMs;
 
-  TelemetryAnalysisResult({
+  const TelemetryAnalysisResult({
     this.spm,
     this.pitch,
     this.roll,
@@ -22,24 +22,38 @@ class TelemetryAnalysisResult {
 }
 
 class AnalyzeTelemetryUseCase {
+  /// Executes stroke rate and oar catch/finish rotation analysis.
+  ///
+  /// When [gravityAccelBuffer] is provided (raw accelerometer including gravity),
+  /// it drives complementary-filter pitch/roll estimation while [accelBuffer]
+  /// (linear/user acceleration) drives both SPM and gravity-free catch peak detection.
   TelemetryAnalysisResult execute({
     required List<AccelerometerData> accelBuffer,
     required List<GyroscopeData> gyroBuffer,
     required double pitchOffset,
     required double rollOffset,
+    List<AccelerometerData>? gravityAccelBuffer,
   }) {
     if (accelBuffer.length < 50) {
-      return TelemetryAnalysisResult(spm: null, pitch: null, roll: null);
+      return const TelemetryAnalysisResult();
     }
 
     final accelData = List<AccelerometerData>.from(accelBuffer);
     final gyroData = List<GyroscopeData>.from(gyroBuffer);
+    final hasSeparateGravity = gravityAccelBuffer != null && gravityAccelBuffer.length >= 50;
+    final orientationAccelData =
+        hasSeparateGravity ? List<AccelerometerData>.from(gravityAccelBuffer) : accelData;
 
-    double? spm = StrokeRateCalculator.calculateSPM(accelData);
-    
+    final spm = StrokeRateCalculator.calculateSPM(accelData);
+
     if (spm != null && spm > 0) {
-      final strokes = CatchRotationCalculator.calculateStrokes(accelData, gyroData, spm);
-      
+      final strokes = CatchRotationCalculator.calculateStrokes(
+        orientationAccelData,
+        gyroData,
+        spm,
+        linearAccelData: hasSeparateGravity ? accelData : null,
+      );
+
       if (strokes.isNotEmpty) {
         final lastStroke = strokes.last;
         return TelemetryAnalysisResult(
@@ -54,7 +68,7 @@ class AnalyzeTelemetryUseCase {
       }
       return TelemetryAnalysisResult(spm: spm);
     }
-    
-    return TelemetryAnalysisResult();
+
+    return const TelemetryAnalysisResult();
   }
 }

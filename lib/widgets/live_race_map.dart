@@ -4,7 +4,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/trajectory.dart';
 
 /// Interactive live race map rendering the river trajectory, start/finish bridge lines,
-/// real-time boat location, orientation heading, and traveled breadcrumb trail.
+/// real-time boat location, orientation heading, traveled breadcrumb trail, and map style switcher.
 class LiveRaceMap extends StatefulWidget {
   final Trajectory trajectory;
   final LatLng? boatPosition;
@@ -34,6 +34,7 @@ class LiveRaceMap extends StatefulWidget {
 class _LiveRaceMapState extends State<LiveRaceMap> {
   late final MapController _mapController;
   bool _autoFollow = true;
+  bool _satelliteView = false;
 
   @override
   void initState() {
@@ -54,15 +55,8 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
     }
   }
 
-  LatLng get _startCenter => LatLng(
-        (widget.trajectory.startNorthLat + widget.trajectory.startSouthLat) / 2,
-        (widget.trajectory.startNorthLng + widget.trajectory.startSouthLng) / 2,
-      );
-
-  LatLng get _finishCenter => LatLng(
-        (widget.trajectory.finishNorthLat + widget.trajectory.finishSouthLat) / 2,
-        (widget.trajectory.finishNorthLng + widget.trajectory.finishSouthLng) / 2,
-      );
+  LatLng get _startCenter => widget.trajectory.startCenter;
+  LatLng get _finishCenter => widget.trajectory.finishCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -90,40 +84,45 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
             },
           ),
           children: [
-            // Map tiles (CartoDB Voyager)
+            // Map tiles: CartoDB Voyager (high river contrast) or Esri World Imagery (satellite)
             TileLayer(
-              urlTemplate: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-              subdomains: const ['a', 'b', 'c', 'd'],
+              urlTemplate: _satelliteView
+                  ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+                  : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+              subdomains: _satelliteView ? const [] : const ['a', 'b', 'c', 'd'],
+              userAgentPackageName: 'com.bridgetobridge.app',
               tileProvider: NetworkTileProvider(),
             ),
 
             // Course Line connecting start and finish centers
             PolylineLayer(
               polylines: [
-                // Planned ideal route line
+                // Planned ideal route line (high-visibility navy/cyan)
                 Polyline(
                   points: [_startCenter, _finishCenter],
-                  strokeWidth: 2.5,
-                  color: Colors.white24,
+                  strokeWidth: 3.5,
+                  color: _satelliteView
+                      ? Colors.lightBlueAccent.withValues(alpha: 0.8)
+                      : const Color(0xFF021C4B).withValues(alpha: 0.45),
                 ),
                 // Traveled Path (Breadcrumb trail)
                 if (widget.traveledPath.length >= 2)
                   Polyline(
                     points: widget.traveledPath,
-                    strokeWidth: 4.5,
+                    strokeWidth: 5.0,
                     color: const Color(0xFFF2994A),
                   ),
                 // Start Bridge Gate
                 Polyline(
                   points: [startP1, startP2],
-                  strokeWidth: 5.0,
+                  strokeWidth: 6.0,
                   color: const Color(0xFF27AE60),
                 ),
                 // Finish Bridge Gate
                 Polyline(
                   points: [finishP1, finishP2],
-                  strokeWidth: 5.0,
-                  color: const Color(0xFFEB5757),
+                  strokeWidth: 6.0,
+                  color: const Color(0xFFD0021B),
                 ),
               ],
             ),
@@ -134,7 +133,7 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                 // Start Bridge Badge
                 Marker(
                   point: _startCenter,
-                  width: 110,
+                  width: 120,
                   height: 44,
                   child: Center(
                     child: Container(
@@ -153,7 +152,11 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                           SizedBox(width: 4),
                           Text(
                             'START',
-                            style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ],
                       ),
@@ -164,13 +167,13 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                 // Finish Bridge Badge
                 Marker(
                   point: _finishCenter,
-                  width: 110,
+                  width: 120,
                   height: 44,
                   child: Center(
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFEB5757),
+                        color: const Color(0xFFD0021B),
                         borderRadius: BorderRadius.circular(12),
                         boxShadow: const [
                           BoxShadow(color: Colors.black45, blurRadius: 4, offset: Offset(0, 2)),
@@ -183,7 +186,11 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                           SizedBox(width: 4),
                           Text(
                             'FINISH',
-                            style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ],
                       ),
@@ -191,22 +198,21 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                   ),
                 ),
 
-                // Boat Marker
+                // High-contrast Directional Boat Marker
                 Marker(
                   point: effectiveBoatPos,
-                  width: 80,
-                  height: 80,
+                  width: 90,
+                  height: 84,
                   child: Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // Speed Pill
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
                             color: const Color(0xFF021C4B),
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFFF2994A), width: 1),
+                            border: Border.all(color: const Color(0xFFF2994A), width: 1.5),
                           ),
                           child: Text(
                             '${widget.boatSpeedKmh.toStringAsFixed(1)} km/u',
@@ -217,25 +223,24 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        // Directional Boat Icon
+                        const SizedBox(height: 3),
                         Container(
-                          width: 38,
-                          height: 38,
+                          width: 40,
+                          height: 40,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: const Color(0xFFF2994A).withValues(alpha: 0.25),
-                            border: Border.all(color: const Color(0xFFF2994A), width: 2),
+                            color: const Color(0xFF021C4B),
+                            border: Border.all(color: const Color(0xFFF2994A), width: 3),
                             boxShadow: const [
-                              BoxShadow(color: Colors.black45, blurRadius: 4, offset: Offset(0, 2)),
+                              BoxShadow(color: Colors.black54, blurRadius: 6, offset: Offset(0, 2)),
                             ],
                           ),
                           child: Center(
                             child: Transform.rotate(
-                              angle: (widget.boatHeading * (3.141592653589793 / 180.0)),
+                              angle: widget.boatHeading * (3.141592653589793 / 180.0),
                               child: const Icon(
                                 Icons.navigation,
-                                color: Colors.white,
+                                color: Color(0xFFF2994A),
                                 size: 22,
                               ),
                             ),
@@ -259,16 +264,48 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
             child: widget.topOverlay!,
           ),
 
-        // Bottom Map Action Buttons (Recenter / Zoom)
+        // Right-side Map Controls (Fit Course / Layer / Recenter / Zoom)
         Positioned(
-          right: 16,
-          bottom: widget.bottomOverlay != null ? 140 : 24,
+          right: 12,
+          bottom: widget.bottomOverlay != null ? 130 : 20,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Follow/Recenter button
+              FloatingActionButton.small(
+                heroTag: 'fit_course',
+                elevation: 3,
+                backgroundColor: Colors.white,
+                foregroundColor: const Color(0xFF021C4B),
+                tooltip: 'Toon hele traject',
+                onPressed: () {
+                  setState(() => _autoFollow = false);
+                  final bounds = LatLngBounds.fromPoints([
+                    startP1,
+                    startP2,
+                    finishP1,
+                    finishP2,
+                    effectiveBoatPos,
+                  ]);
+                  _mapController.fitCamera(
+                    CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(56)),
+                  );
+                },
+                child: const Icon(Icons.fit_screen, size: 19),
+              ),
+              const SizedBox(height: 6),
+              FloatingActionButton.small(
+                heroTag: 'toggle_satellite',
+                elevation: 3,
+                backgroundColor: _satelliteView ? const Color(0xFF021C4B) : Colors.white,
+                foregroundColor: _satelliteView ? Colors.white : const Color(0xFF021C4B),
+                tooltip: _satelliteView ? 'Kaartweergave' : 'Satellietweergave',
+                onPressed: () => setState(() => _satelliteView = !_satelliteView),
+                child: Icon(_satelliteView ? Icons.map : Icons.satellite_alt, size: 19),
+              ),
+              const SizedBox(height: 6),
               FloatingActionButton.small(
                 heroTag: 'recenter_map',
+                elevation: 3,
                 backgroundColor: _autoFollow ? const Color(0xFF27AE60) : Colors.white,
                 foregroundColor: _autoFollow ? Colors.white : const Color(0xFF021C4B),
                 tooltip: _autoFollow ? 'Boot volgen' : 'Centreer op boot',
@@ -280,31 +317,31 @@ class _LiveRaceMapState extends State<LiveRaceMap> {
                     }
                   });
                 },
-                child: Icon(_autoFollow ? Icons.gps_fixed : Icons.my_location),
+                child: Icon(_autoFollow ? Icons.gps_fixed : Icons.my_location, size: 19),
               ),
-              const SizedBox(height: 8),
-              // Zoom In
+              const SizedBox(height: 6),
               FloatingActionButton.small(
                 heroTag: 'zoom_in',
+                elevation: 3,
                 backgroundColor: Colors.white,
                 foregroundColor: const Color(0xFF021C4B),
                 tooltip: 'Inzoomen',
                 onPressed: () {
                   _mapController.move(_mapController.camera.center, _mapController.camera.zoom + 1);
                 },
-                child: const Icon(Icons.add),
+                child: const Icon(Icons.add, size: 19),
               ),
-              const SizedBox(height: 8),
-              // Zoom Out
+              const SizedBox(height: 6),
               FloatingActionButton.small(
                 heroTag: 'zoom_out',
+                elevation: 3,
                 backgroundColor: Colors.white,
                 foregroundColor: const Color(0xFF021C4B),
                 tooltip: 'Uitzoomen',
                 onPressed: () {
                   _mapController.move(_mapController.camera.center, _mapController.camera.zoom - 1);
                 },
-                child: const Icon(Icons.remove),
+                child: const Icon(Icons.remove, size: 19),
               ),
             ],
           ),

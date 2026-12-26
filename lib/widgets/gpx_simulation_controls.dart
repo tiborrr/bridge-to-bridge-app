@@ -4,10 +4,12 @@ import '../services/location_service.dart';
 
 class GpxSimulationControls extends StatefulWidget {
   final EdgeInsets margin;
+  final bool initiallyCollapsed;
 
   const GpxSimulationControls({
     super.key,
     this.margin = const EdgeInsets.all(12),
+    this.initiallyCollapsed = false,
   });
 
   @override
@@ -15,10 +17,24 @@ class GpxSimulationControls extends StatefulWidget {
 }
 
 class _GpxSimulationControlsState extends State<GpxSimulationControls> {
-  bool _isCollapsed = false;
+  late bool _isCollapsed;
 
   final List<double> _speeds = [1.0, 2.0, 5.0, 10.0];
   int _speedIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _isCollapsed = widget.initiallyCollapsed;
+  }
+
+  @override
+  void didUpdateWidget(covariant GpxSimulationControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initiallyCollapsed != oldWidget.initiallyCollapsed) {
+      _isCollapsed = widget.initiallyCollapsed;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,7 +60,7 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
             side: const BorderSide(color: Color(0xFFF2994A), width: 1.5),
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -73,12 +89,32 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
                     Text(
                       '[$currentPoint/$totalPoints]',
                       style: const TextStyle(
-                        color: Color(0xFF9E9E9E),
+                        color: Color(0xFFB8C2CC),
                         fontSize: 12,
                         fontFamily: 'monospace',
                       ),
                     ),
                     const Spacer(),
+                    // Compact play/pause even when collapsed
+                    if (_isCollapsed)
+                      IconButton(
+                        tooltip: isPlaying ? 'Pauzeer' : 'Afspelen',
+                        icon: Icon(
+                          isPlaying ? Icons.pause_circle : Icons.play_circle,
+                          color: const Color(0xFFF2994A),
+                          size: 22,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          setState(() {
+                            if (isPlaying) {
+                              replayClient.pause();
+                            } else {
+                              replayClient.play();
+                            }
+                          });
+                        },
+                      ),
                     // Speed cycle button
                     InkWell(
                       onTap: () {
@@ -141,7 +177,11 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
                       max: (totalPoints > 0 ? totalPoints - 1 : 1).toDouble(),
                       onChanged: (val) {
                         setState(() {
-                          replayClient.seek(val.round());
+                          final idx = val.round();
+                          if (idx == 0) {
+                            locationService.resetRaceState();
+                          }
+                          replayClient.seek(idx);
                         });
                       },
                     ),
@@ -151,17 +191,16 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      // Reset to start
                       IconButton(
                         tooltip: 'Reset naar start',
                         icon: const Icon(Icons.replay, color: Colors.white70, size: 20),
                         onPressed: () {
                           setState(() {
+                            locationService.resetRaceState();
                             replayClient.reset();
                           });
                         },
                       ),
-                      // Step back
                       IconButton(
                         tooltip: 'Stap terug',
                         icon: const Icon(Icons.skip_previous, color: Colors.white70, size: 20),
@@ -173,7 +212,6 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
                               }
                             : null,
                       ),
-                      // Play / Pause
                       ElevatedButton(
                         style: ElevatedButton.styleFrom(
                           shape: const CircleBorder(),
@@ -196,7 +234,6 @@ class _GpxSimulationControlsState extends State<GpxSimulationControls> {
                           color: Colors.black,
                         ),
                       ),
-                      // Step forward
                       IconButton(
                         tooltip: 'Stap vooruit',
                         icon: const Icon(Icons.skip_next, color: Colors.white70, size: 20),

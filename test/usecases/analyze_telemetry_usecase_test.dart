@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bridge_to_bridge_app/usecases/analyze_telemetry_usecase.dart';
 import 'package:bridge_to_bridge_app/utils/stroke_rate_calculator.dart';
@@ -125,6 +126,40 @@ void main() {
       if (rawResult.pickOutRoll != null) {
         expect(calibratedResult.pickOutRoll!, closeTo(rawResult.pickOutRoll! - rollOffset, 0.0001));
       }
+    });
+
+    test('detects horizontal boat surge catch peaks when fused with 9.81 m/s^2 gravity stream', () {
+      // Simulate 10s at 50Hz of smooth 3.0 m/s^2 horizontal surge at 26 SPM + gravity on Z
+      const periodSec = 60.0 / 26.0;
+      final linearAccel = <AccelerometerData>[];
+      final gravityAccel = <AccelerometerData>[];
+      final gyro = <GyroscopeData>[];
+
+      for (int i = 0; i < 500; i++) {
+        final t = 50000 + i * 20;
+        final tSec = i * 0.02;
+        final phase = 2 * math.pi * tSec / periodSec;
+        final surge = 3.0 * math.sin(phase);
+        linearAccel.add(AccelerometerData(timestamp: t, x: surge, y: 0.1, z: -0.05));
+        gravityAccel.add(AccelerometerData(timestamp: t, x: surge, y: 1.2 * math.cos(phase), z: 9.81));
+        // Gyro shifted by +5ms to mimic real unsynchronized hardware streams
+        gyro.add(GyroscopeData(timestamp: t + 5, x: 0.4 * math.sin(phase), y: 0.1, z: 0.0));
+      }
+
+      final result = useCase.execute(
+        accelBuffer: linearAccel,
+        gravityAccelBuffer: gravityAccel,
+        gyroBuffer: gyro,
+        pitchOffset: 0.0,
+        rollOffset: 0.0,
+      );
+
+      expect(result.spm, isNotNull);
+      expect(result.spm!, closeTo(26.0, 1.5));
+      expect(result.pickInTimeMs, isNotNull);
+      expect(result.pitch, isNotNull);
+      expect(result.roll, isNotNull);
+      expect(result.pickOutPitch, isNotNull);
     });
   });
 }

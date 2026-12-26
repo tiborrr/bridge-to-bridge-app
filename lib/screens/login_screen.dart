@@ -31,14 +31,14 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _login() async {
+  Future<void> _login() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
     final result = await _apiService.loginWithOidc();
-    
+
     if (mounted) {
       switch (result) {
         case Success():
@@ -46,10 +46,15 @@ class _LoginScreenState extends State<LoginScreen> {
         case Failure(exception: final e):
           setState(() {
             _isLoading = false;
-            _errorMessage = 'Login failed: $e';
+            _errorMessage = 'Inloggen mislukt: $e';
           });
       }
     }
+  }
+
+  void _enterDemoMode() {
+    _apiService.enterDemoMode();
+    context.go('/');
   }
 
   @override
@@ -58,10 +63,9 @@ class _LoginScreenState extends State<LoginScreen> {
     final textTheme = Theme.of(context).textTheme;
 
     return Scaffold(
-      backgroundColor: Colors.white, // surface-container-lowest
-      body: SelectionArea(
-        child: Center(
-          child: SingleChildScrollView(
+      backgroundColor: Colors.white,
+      body: Center(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24.0),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
@@ -69,18 +73,18 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Container(
-                  width: 64,
-                  height: 64,
+                  width: 72,
+                  height: 72,
                   margin: const EdgeInsets.only(bottom: 16),
                   decoration: const BoxDecoration(
-                    color: Color(0xFFEEEEEE), // surface-container
+                    color: Color(0xFFEEEEEE),
                     shape: BoxShape.circle,
                   ),
                   child: const Center(
                     child: Icon(
                       Icons.directions_boat,
-                      size: 32,
-                      color: Color(0xFF1D3261), // oxford-blue
+                      size: 36,
+                      color: Color(0xFF1D3261),
                     ),
                   ),
                 ),
@@ -95,61 +99,79 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Log in om je prestaties te bekijken',
+                  'Sloeproeien op de IJssel — live telemetrie, crew-sync en tijden',
                   style: textTheme.bodyMedium?.copyWith(
-                    color: const Color(0xFF717C96), // cadet-grey
+                    color: const Color(0xFF5C5F60),
                   ),
                   textAlign: TextAlign.center,
                 ),
-                const SizedBox(height: 48),
+                const SizedBox(height: 40),
                 if (_errorMessage != null) ...[
-                  Text(_errorMessage!, style: TextStyle(color: colorScheme.error)),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colorScheme.error.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: colorScheme.error.withValues(alpha: 0.4)),
+                    ),
+                    child: Text(
+                      _errorMessage!,
+                      style: TextStyle(color: colorScheme.error, fontSize: 13),
+                    ),
+                  ),
                   const SizedBox(height: 16),
                 ],
                 SizedBox(
                   width: double.infinity,
-                  height: 48,
+                  height: 50,
                   child: ElevatedButton.icon(
                     onPressed: _isLoading ? null : _login,
-                    icon: _isLoading 
-                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                      : const SizedBox.shrink(),
-                    label: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text('Inloggen', style: textTheme.labelMedium?.copyWith(color: Colors.white)),
-                        const SizedBox(width: 8),
-                        const Icon(Icons.login, size: 20, color: Colors.white),
-                      ],
+                    icon: _isLoading
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                          )
+                        : const Icon(Icons.login, size: 20, color: Colors.white),
+                    label: Text(
+                      'Inloggen',
+                      style: textTheme.labelMedium?.copyWith(color: Colors.white, fontSize: 15),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1D3261), // oxford-blue
+                      backgroundColor: const Color(0xFF1D3261),
                       foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                   ),
                 ),
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
-                  height: 44,
+                  height: 48,
                   child: OutlinedButton.icon(
-                    onPressed: () => context.go('/'),
-                    icon: const Icon(Icons.play_circle_outline, size: 18, color: Color(0xFF27AE60)),
-                    label: const Text('Direct doorgaan (Demo / Simulatie)', style: TextStyle(color: Color(0xFF27AE60), fontWeight: FontWeight.bold)),
+                    onPressed: _enterDemoMode,
+                    icon: const Icon(Icons.play_circle_outline, size: 20, color: Color(0xFF27AE60)),
+                    label: const Text(
+                      'Direct doorgaan (Demo / Simulatie)',
+                      style: TextStyle(color: Color(0xFF27AE60), fontWeight: FontWeight.bold),
+                    ),
                     style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: Color(0xFF27AE60)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                      side: const BorderSide(color: Color(0xFF27AE60), width: 1.5),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                   ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Demo-modus laadt voorbeeldteams, ranglijst en GPX-simulatie op de IJssel zonder account.',
+                  style: textTheme.labelSmall?.copyWith(color: const Color(0xFF717C96)),
+                  textAlign: TextAlign.center,
                 ),
                 SizedBox(height: MediaQuery.of(context).padding.bottom),
               ],
             ),
           ),
         ),
-       ),
       ),
     );
   }
