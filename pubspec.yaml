@@ -28,7 +28,7 @@ dependencies:
   protobuf: ^6.0.0
   path_provider: ^2.1.7
   share_plus: ^13.2.0
-  csv: ^8.1.0
+  csv: ^9.0.0
   fixnum: ^1.1.1
   wakelock_plus: ^1.8.0
 
